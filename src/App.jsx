@@ -825,7 +825,10 @@ function App() {
   }, [campaigns, visitorPlace])
 
   const activePromoVideo = useMemo(() => {
-    if (!promoLoaded || !visitorPlaceReady || promoClosed) return null
+    // Aguarda a confirmação da cidade (ou o fechamento pelo X) antes de escolher
+    // o vídeo. Assim, a campanha nacional não inicia atrás da janela e não é
+    // descartada antes de a campanha local correspondente ser selecionada.
+    if (!promoLoaded || !visitorPlaceReady || cityDialogOpen || promoClosed) return null
     const now = Date.now()
     const available = promoVideos.filter(c => c.active === true
       && (!c.startDate || new Date(c.startDate + 'T00:00:00').getTime() <= now)
@@ -835,7 +838,7 @@ function App() {
       && normalizePlace(c.state) === normalizePlace(visitorPlace.state)) : []
     const national = available.filter(c => c.state === 'BR' && normalizePlace(c.city) === 'todas')
     return (local.length ? local : national)[0] || null
-  }, [promoVideos, visitorPlace, visitorPlaceReady, promoClosed, promoLoaded])
+  }, [promoVideos, visitorPlace, visitorPlaceReady, cityDialogOpen, promoClosed, promoLoaded])
 
   function dismissPromoVideo() {
     setPromoClosed(true)
