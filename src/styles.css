@@ -404,3 +404,19 @@ img, picture, video { max-width: 100%; }
 @media(max-width:1000px){.header-visitor-city{max-width:155px}.header nav{gap:12px}}
 @media(max-width:760px){.header-visitor-city{align-self:flex-start;padding:0;max-width:100%;font-size:12px}.city-confirm-modal{padding:28px 20px 20px}.city-confirm-overlay{align-items:center}}
 @media (orientation:landscape) and (max-width:1024px) and (pointer:coarse){.header-visitor-city{flex:none;max-width:170px}}
+
+
+/* 30/11/2026 — correção restrita ao seletor da cidade em celulares.
+   iOS/Safari aplica zoom automático ao focar inputs com fonte menor que 16px.
+   Mantemos o campo e o cabeçalho dentro da largura da tela. */
+@media (max-width: 760px) {
+  .city-confirm-input-wrap input { font-size: 16px; }
+  .header-visitor-city { width: 100%; max-width: 100%; min-width: 0; overflow: hidden; }
+  .header-visitor-city > svg { flex: 0 0 auto; }
+  .header-visitor-city span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .header-visitor-city button { flex: 0 0 auto; }
+}
+@media (orientation: landscape) and (max-width: 1024px) and (pointer: coarse) {
+  .header-visitor-city { flex: 0 1 150px; width: auto; max-width: 150px; min-width: 0; overflow: hidden; }
+  .city-confirm-input-wrap input { font-size: 16px; }
+}
