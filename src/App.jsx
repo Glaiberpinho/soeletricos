@@ -426,6 +426,8 @@ function App() {
   const [cityChoiceMenuOpen, setCityChoiceMenuOpen] = useState(false)
   const [cityChoiceLoading, setCityChoiceLoading] = useState(false)
   const [cityChoiceError, setCityChoiceError] = useState('')
+  // Impede que uma resposta tardia do IP sobrescreva a cidade que a pessoa começou a digitar.
+  const cityChoiceTouchedRef = useRef(false)
   const [visitorPlace, setVisitorPlace] = useState(() => {
     try {
       const value = JSON.parse(localStorage.getItem(VISITOR_CITY_KEY) || 'null')
@@ -542,7 +544,7 @@ function App() {
         try { if (localStorage.getItem(VISITOR_CITY_KEY)) return } catch {}
         const place = { city: String(data.city).trim(), state: data.region_code }
         setVisitorPlace(place)
-        setCityChoiceText(current => current || `${place.city} - ${place.state}`)
+        if (!cityChoiceTouchedRef.current) setCityChoiceText(current => current || `${place.city} - ${place.state}`)
         // A sugestão por IP não é uma confirmação manual.
       })
       .catch(error => { if (active) console.warn('Cidade aproximada por IP indisponível:', error) })
@@ -572,6 +574,7 @@ function App() {
   }, [cityDialogOpen, cityChoiceOptions.length])
 
   function openCityDialog() {
+    cityChoiceTouchedRef.current = false
     setCityChoiceText(visitorPlace ? `${visitorPlace.city} - ${visitorPlace.state}` : '')
     setCityChoiceSelected(null)
     setCityChoiceError('')
@@ -1410,8 +1413,8 @@ function App() {
         <div className="city-confirm-input-wrap">
           <input id="visitor-city-input" autoComplete="off" value={cityChoiceText}
             placeholder={cityChoiceLoading ? 'Carregando cidades...' : 'Digite e selecione sua cidade'}
-            onFocus={() => setCityChoiceMenuOpen(true)}
-            onChange={e => { setCityChoiceText(e.target.value); setCityChoiceSelected(null); setCityChoiceError(''); setCityChoiceMenuOpen(true) }}
+            onFocus={() => { cityChoiceTouchedRef.current = true; setCityChoiceText(''); setCityChoiceSelected(null); setCityChoiceError(''); setCityChoiceMenuOpen(false) }}
+            onChange={e => { cityChoiceTouchedRef.current = true; setCityChoiceText(e.target.value); setCityChoiceSelected(null); setCityChoiceError(''); setCityChoiceMenuOpen(true) }}
             onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); if (cityChoiceMatches.length === 1) { const item = cityChoiceMatches[0]; setCityChoiceText(`${item.city} - ${item.state}`); setCityChoiceSelected(item); setCityChoiceMenuOpen(false) } else confirmCityChoice() } if (e.key === 'Escape') setCityChoiceMenuOpen(false) }}/>
           {cityChoiceMenuOpen && cityChoiceMatches.length > 0 && <div className="city-confirm-suggestions" role="listbox">
             {cityChoiceMatches.map(item => <button type="button" role="option" key={`${item.state}-${item.city}`}
