@@ -413,7 +413,25 @@ function App() {
   const resultRequest = useRef(0)
   const pageCursors = useRef({ key: "", cursors: [] })
 
-  const [visitorPlace, setVisitorPlace] = useState(null)
+  // Cidade da publicidade é independente do filtro de busca de veículos.
+  const VISITOR_CITY_KEY = 'soeletricos-visitor-city-v1'
+  const VISITOR_CITY_DISMISSED_KEY = 'soeletricos-city-dismissed-v1'
+  const [cityDialogOpen, setCityDialogOpen] = useState(() => {
+    try { return !localStorage.getItem(VISITOR_CITY_KEY) && localStorage.getItem(VISITOR_CITY_DISMISSED_KEY) !== '1' }
+    catch { return true }
+  })
+  const [cityChoiceText, setCityChoiceText] = useState('')
+  const [cityChoiceSelected, setCityChoiceSelected] = useState(null)
+  const [cityChoiceOptions, setCityChoiceOptions] = useState([])
+  const [cityChoiceMenuOpen, setCityChoiceMenuOpen] = useState(false)
+  const [cityChoiceLoading, setCityChoiceLoading] = useState(false)
+  const [cityChoiceError, setCityChoiceError] = useState('')
+  const [visitorPlace, setVisitorPlace] = useState(() => {
+    try {
+      const value = JSON.parse(localStorage.getItem(VISITOR_CITY_KEY) || 'null')
+      return value && value.city && /^[A-Z]{2}$/.test(value.state || '') ? value : null
+    } catch { return null }
+  })
   const [promoVideos, setPromoVideos] = useState([])
   const [promoLoaded, setPromoLoaded] = useState(false)
   const [visitorPlaceReady, setVisitorPlaceReady] = useState(false)
@@ -506,77 +524,103 @@ function App() {
   }, [])
 
   useEffect(() => {
+    // Sem solicitação de GPS, tanto no celular quanto no computador.
+    // Uma cidade escolhida manualmente sempre tem prioridade sobre o IP.
     let active = true
-    const controllers = new Set()
-    async function fetchWithTimeout(url, milliseconds) {
-      const controller = new AbortController()
-      controllers.add(controller)
-      const timeout = setTimeout(() => controller.abort(), milliseconds)
-      try { return await fetch(url, { signal: controller.signal }) }
-      finally { clearTimeout(timeout); controllers.delete(controller) }
+    let hasSavedCity = false
+    try { hasSavedCity = !!localStorage.getItem(VISITOR_CITY_KEY) } catch {}
+    if (hasSavedCity && visitorPlace) {
+      setVisitorPlaceReady(true)
+      return () => { active = false }
     }
-
-    // Computador: continua usando somente a cidade aproximada do IP.
-    // Celular (inclusive deitado): solicita a localização nativa do navegador.
-    // Se houver recusa, bloqueio, tempo esgotado ou erro na consulta, volta ao IP.
-    const mobile = navigator.userAgentData?.mobile === true
-      || /Android|iPhone|iPod|iPad|Mobile|Windows Phone/i.test(navigator.userAgent || '')
-
-    async function locateByIp() {
-      try {
-        const response = await fetchWithTimeout('https://ipwho.is/', 6000)
-        if (!response.ok) throw new Error('Localização por IP indisponível')
-        const data = await response.json()
-        if (active && !data.error && data.country_code === 'BR' && data.city && /^[A-Z]{2}$/.test(data.region_code || '')) {
-          setVisitorPlace({ city: data.city, state: data.region_code })
-        }
-      } catch (error) {
-        if (active) console.warn('Não foi possível identificar a cidade por IP:', error)
-      } finally { if (active) setVisitorPlaceReady(true) }
-    }
-
-    async function locateByDevice(position) {
-      const { latitude, longitude } = position.coords
-      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return false
-      // A consulta ocorre diretamente no navegador, sem gravar coordenadas no Firebase.
-      try {
-        const url = new URL('https://api.bigdatacloud.net/data/reverse-geocode-client')
-        url.searchParams.set('latitude', String(latitude))
-        url.searchParams.set('longitude', String(longitude))
-        url.searchParams.set('localityLanguage', 'pt')
-        const response = await fetchWithTimeout(url.toString(), 7000)
-        if (!response.ok) return false
-        const data = await response.json()
-        const state = String(data.principalSubdivisionCode || '').replace(/^BR-/, '').toUpperCase()
-        const city = String(data.city || data.locality || '').trim()
-        if (!active || data.countryCode !== 'BR' || !/^[A-Z]{2}$/.test(state) || !city) return false
-        setVisitorPlace({ city, state })
-        setVisitorPlaceReady(true)
-        return true
-      } catch (error) {
-        if (active) console.warn('Não foi possível identificar a cidade pelas coordenadas:', error)
-        return false
-      }
-    }
-
-    if (!mobile || !window.isSecureContext || !navigator.geolocation) {
-      locateByIp()
-    } else {
-      // O navegador apresenta sua própria janela de permissão, sem tela intermediária.
-      navigator.geolocation.getCurrentPosition(
-        position => {
-          if (!active) return
-          locateByDevice(position).then(success => {
-            if (active && !success) locateByIp()
-          })
-        },
-        () => { if (active) locateByIp() },
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 300000 }
-      )
-    }
-
-    return () => { active = false; controllers.forEach(controller => controller.abort()); controllers.clear() }
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 6000)
+    fetch('https://ipwho.is/', { signal: controller.signal })
+      .then(r => { if (!r.ok) throw Error('IP indisponível'); return r.json() })
+      .then(data => {
+        if (!active || data.error || data.country_code !== 'BR' || !data.city || !/^[A-Z]{2}$/.test(data.region_code || '')) return
+        try { if (localStorage.getItem(VISITOR_CITY_KEY)) return } catch {}
+        const place = { city: String(data.city).trim(), state: data.region_code }
+        setVisitorPlace(place)
+        setCityChoiceText(current => current || `${place.city} - ${place.state}`)
+        // A sugestão por IP não é uma confirmação manual.
+      })
+      .catch(error => { if (active) console.warn('Cidade aproximada por IP indisponível:', error) })
+      .finally(() => { clearTimeout(timeout); if (active) setVisitorPlaceReady(true) })
+    return () => { active = false; clearTimeout(timeout); controller.abort() }
   }, [])
+
+  useEffect(() => {
+    if (!cityDialogOpen || cityChoiceOptions.length) return
+    let active = true
+    const controller = new AbortController()
+    setCityChoiceLoading(true)
+    fetch('https://servicodados.ibge.gov.br/api/v1/localidades/municipios', { signal: controller.signal })
+      .then(r => { if (!r.ok) throw Error('Municípios indisponíveis'); return r.json() })
+      .then(data => {
+        if (!active) return
+        const options = data.map(item => ({
+          city: item.nome,
+          state: item.microrregiao?.mesorregiao?.UF?.sigla || item['regiao-imediata']?.['regiao-intermediaria']?.UF?.sigla || ''
+        })).filter(item => /^[A-Z]{2}$/.test(item.state))
+        setCityChoiceOptions(options)
+        setCityChoiceError('')
+      })
+      .catch(error => { if (active && error.name !== 'AbortError') { console.warn('Lista de municípios indisponível:', error); setCityChoiceError('Não foi possível carregar as cidades. Tente novamente.') } })
+      .finally(() => { if (active) setCityChoiceLoading(false) })
+    return () => { active = false; controller.abort() }
+  }, [cityDialogOpen, cityChoiceOptions.length])
+
+  function openCityDialog() {
+    setCityChoiceText(visitorPlace ? `${visitorPlace.city} - ${visitorPlace.state}` : '')
+    setCityChoiceSelected(null)
+    setCityChoiceError('')
+    setCityChoiceMenuOpen(false)
+    setCityDialogOpen(true)
+  }
+
+  function closeCityDialog() {
+    // Ao fechar sem escolher, o IP já foi consultado; se falhou, permanece publicidade nacional.
+    try { if (!localStorage.getItem(VISITOR_CITY_KEY)) localStorage.setItem(VISITOR_CITY_DISMISSED_KEY, '1') } catch {}
+    setCityDialogOpen(false)
+    setCityChoiceMenuOpen(false)
+  }
+
+  function confirmCityChoice() {
+    const input = normalizePlace(cityChoiceText)
+    const chosen = cityChoiceSelected && normalizePlace(`${cityChoiceSelected.city} - ${cityChoiceSelected.state}`) === input
+      ? cityChoiceSelected
+      : cityChoiceOptions.find(item => normalizePlace(`${item.city} - ${item.state}`) === input)
+    if (!chosen) {
+      setCityChoiceError('Selecione uma cidade da lista para confirmar.')
+      setCityChoiceMenuOpen(true)
+      return
+    }
+    setVisitorPlace(chosen)
+    setVisitorPlaceReady(true)
+    setPromoClosed(false)
+    try {
+      localStorage.setItem(VISITOR_CITY_KEY, JSON.stringify(chosen))
+      localStorage.removeItem(VISITOR_CITY_DISMISSED_KEY)
+    } catch {}
+    setCityChoiceError('')
+    setCityChoiceMenuOpen(false)
+    setCityDialogOpen(false)
+  }
+
+  const cityChoiceMatches = useMemo(() => {
+    const phrase = normalizePlace(cityChoiceText)
+    if (!phrase || !cityChoiceMenuOpen) return []
+    const starts = [], others = []
+    for (const item of cityChoiceOptions) {
+      const full = normalizePlace(`${item.city} - ${item.state}`)
+      const name = normalizePlace(item.city)
+      if (name.startsWith(phrase) || full.startsWith(phrase)) starts.push(item)
+      else if (full.includes(phrase)) others.push(item)
+      if (starts.length >= 15) break
+    }
+    return [...starts, ...others].slice(0, 15)
+  }, [cityChoiceText, cityChoiceOptions, cityChoiceMenuOpen])
 
   useEffect(() => {
     if (!firebaseReady) return
@@ -1342,6 +1386,7 @@ function App() {
         <span className="brand-mark"><CarFront size={25}/><Zap size={12}/></span>
         <span>SÓ<span className="brand-green">ELÉTRICOS</span><small>CLASSIFICADOS DE VEÍCULOS ELÉTRICOS</small></span>
       </a>
+      <div className="header-visitor-city"><MapPin size={15}/><span>{visitorPlace ? `${visitorPlace.city} - ${visitorPlace.state}` : 'Sua cidade'}</span><button type="button" onClick={openCityDialog}>Alterar</button></div>
       <nav>
         {isAdmin && <button className="nav-link" onClick={() => { setSelected(null); setModal('adminListings'); loadListings() }}>Administrar anúncios</button>}
         {isAdmin && <button className="nav-link" onClick={() => { setSelected(null); resetCampaignForm(); setModal('campaigns') }}>Publicidade</button>}
@@ -1358,6 +1403,27 @@ function App() {
       </nav>
     </header>
     </div>
+    {cityDialogOpen && <div className="city-confirm-overlay" onMouseDown={e => { if (e.target === e.currentTarget) closeCityDialog() }}>
+      <section className="city-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="city-confirm-title">
+        <button type="button" className="city-confirm-close" aria-label="Fechar sem escolher cidade" onClick={closeCityDialog}><X size={20}/></button>
+        <label id="city-confirm-title" htmlFor="visitor-city-input">Sua cidade:</label>
+        <div className="city-confirm-input-wrap">
+          <input id="visitor-city-input" autoComplete="off" value={cityChoiceText}
+            placeholder={cityChoiceLoading ? 'Carregando cidades...' : 'Digite e selecione sua cidade'}
+            onFocus={() => setCityChoiceMenuOpen(true)}
+            onChange={e => { setCityChoiceText(e.target.value); setCityChoiceSelected(null); setCityChoiceError(''); setCityChoiceMenuOpen(true) }}
+            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); if (cityChoiceMatches.length === 1) { const item = cityChoiceMatches[0]; setCityChoiceText(`${item.city} - ${item.state}`); setCityChoiceSelected(item); setCityChoiceMenuOpen(false) } else confirmCityChoice() } if (e.key === 'Escape') setCityChoiceMenuOpen(false) }}/>
+          {cityChoiceMenuOpen && cityChoiceMatches.length > 0 && <div className="city-confirm-suggestions" role="listbox">
+            {cityChoiceMatches.map(item => <button type="button" role="option" key={`${item.state}-${item.city}`}
+              onClick={() => { setCityChoiceText(`${item.city} - ${item.state}`); setCityChoiceSelected(item); setCityChoiceError(''); setCityChoiceMenuOpen(false) }}>
+              {item.city} - {item.state}
+            </button>)}
+          </div>}
+        </div>
+        {cityChoiceError && <p className="city-confirm-error" role="alert">{cityChoiceError}</p>}
+        <button type="button" className="city-confirm-submit" onClick={confirmCityChoice}>Confirmar</button>
+      </section>
+    </div>}
     {activePromoVideo && <PromotionalVideo key={activePromoVideo.id} campaign={activePromoVideo} onClose={dismissPromoVideo}/>}
     <div className="sticky-horizontal-ad">
       <CampaignSlot campaigns={localCampaigns} position="horizontal"/>
@@ -1388,7 +1454,7 @@ function App() {
     </section></div>}
 
     {modal && <div className="overlay" onClick={() => setModal('')}><section className="form-modal" onClick={e => e.stopPropagation()}><button className="close" onClick={() => setModal('')}><X/></button>
-      {modal === 'campaigns' && isAdmin && <><span className="eyebrow dark">ADMINISTRAÇÃO</span><h2>Gerenciar publicidade local</h2><p className="form-help">Cadastre imagens ou GIFs hospedados em um endereço HTTPS público. No celular, a localização do aparelho é solicitada pelo navegador; se negada ou indisponível, usamos o IP. No computador, utilizamos o IP. A imagem deve estar publicada, por exemplo, na pasta public/banners do GitHub Pages.</p>
+      {modal === 'campaigns' && isAdmin && <><span className="eyebrow dark">ADMINISTRAÇÃO</span><h2>Gerenciar publicidade local</h2><p className="form-help">Cadastre imagens ou GIFs hospedados em um endereço HTTPS público. A cidade da publicidade é escolhida pelo visitante; se ele não escolher, usamos a localização aproximada pelo IP. A imagem deve estar publicada, por exemplo, na pasta public/banners do GitHub Pages.</p>
         <label>Anunciante</label><input value={campaignName} onChange={e => setCampaignName(e.target.value)} placeholder="Nome da empresa" maxLength={120}/>
         <CampaignLocationFields state={campaignState} setState={setCampaignState} city={campaignCity} setCity={setCampaignCity} />
         <label>Espaço publicitário</label><select value={campaignPosition} onChange={e => setCampaignPosition(e.target.value)}><option value="horizontal">Horizontal superior</option><option value="left">Lateral esquerda</option><option value="right">Lateral direita</option></select>

@@ -383,3 +383,24 @@ img, picture, video { max-width: 100%; }
 .promo-video-sound { width: 100%; margin-top: 7px; border: 0; border-radius: 9px; background: #f2bd52; color: #1b2a22; font-weight: 800; padding: 9px 5px; cursor: pointer; font-size: 12px; }
 @media (max-width: 760px) { .promo-video-float { width: min(36vw, 155px); right: 10px; bottom: 12px; border-radius: 20px; padding: 7px 5px 5px; } .promo-video-phone { border-radius: 13px; } .promo-video-close { width: 32px; height: 32px; top: -11px; right: -8px; } .promo-video-sound { font-size: 10px; padding: 7px 3px; } }
 @media (orientation: landscape) and (max-height: 500px) { .promo-video-float { width: min(19vw, 108px); bottom: 6px; } }
+
+
+/* 30/11/2026 — escolha de cidade para a publicidade, sem GPS e sem mexer nos filtros. */
+.header-visitor-city{display:flex;align-items:center;gap:6px;color:#d8efe1;font:600 12px 'DM Sans',sans-serif;max-width:220px;min-width:0;padding:0 10px}
+.header-visitor-city span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.header-visitor-city button{color:#9ae4b5;background:transparent;border:0;text-decoration:underline;cursor:pointer;font:700 12px 'DM Sans',sans-serif;white-space:nowrap;padding:3px}
+.city-confirm-overlay{position:fixed;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;padding:18px;background:#0b221a99}
+.city-confirm-modal{position:relative;width:min(390px,100%);background:#fff;border-radius:16px;padding:32px 25px 24px;box-shadow:0 18px 60px #0004;overflow:visible}
+.city-confirm-modal label{display:block;color:#142d23;font:800 19px Manrope,sans-serif;margin:0 35px 15px 0}
+.city-confirm-close{position:absolute;right:12px;top:12px;border:0;background:none;color:#465b51;cursor:pointer;padding:7px;display:grid;place-items:center}
+.city-confirm-input-wrap{position:relative}
+.city-confirm-input-wrap input{width:100%;height:44px;border:1px solid #bccbc1;border-radius:9px;padding:10px 12px;outline-color:#26935a;font:13px 'DM Sans',sans-serif}
+.city-confirm-suggestions{position:absolute;top:calc(100% + 3px);left:0;right:0;z-index:45;background:white;border:1px solid #b8cfc0;border-radius:8px;box-shadow:0 8px 20px #102b2430;max-height:180px;overflow-y:auto}
+.city-confirm-suggestions button{display:block;width:100%;text-align:left;border:0;background:white;color:#203a29;padding:10px 12px;cursor:pointer;font:13px 'DM Sans',sans-serif}
+.city-confirm-suggestions button:hover,.city-confirm-suggestions button:focus-visible{background:#eaf6ef}
+.city-confirm-submit{width:100%;margin-top:15px;border:0;border-radius:9px;height:44px;color:white;background:#177744;font:700 14px 'DM Sans',sans-serif;cursor:pointer}
+.city-confirm-submit:hover{background:#105d34}
+.city-confirm-error{color:#b33434;font:12px 'DM Sans',sans-serif;margin:8px 0 0}
+@media(max-width:1000px){.header-visitor-city{max-width:155px}.header nav{gap:12px}}
+@media(max-width:760px){.header-visitor-city{align-self:flex-start;padding:0;max-width:100%;font-size:12px}.city-confirm-modal{padding:28px 20px 20px}.city-confirm-overlay{align-items:center}}
+@media (orientation:landscape) and (max-width:1024px) and (pointer:coarse){.header-visitor-city{flex:none;max-width:170px}}
