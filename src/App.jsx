@@ -61,9 +61,12 @@ function readFilePreview(file) {
   })
 }
 
-// Comprime a imagem no navegador para que as quatro fotos caibam com folga
-// no limite de 1 MiB por documento do Firestore (plano Spark).
-function compressImage(file) {
+const MAX_LISTING_PHOTOS = 6
+const MAX_LISTING_PHOTO_BYTES = 700 * 1024
+const PHOTO_SLOTS = Array.from({ length: MAX_LISTING_PHOTOS }, (_, index) => index)
+
+// Os limites se aplicam ao tamanho da imagem codificada em Base64.
+function compressImage(file, targetBytes = 140 * 1024, maxBytes = 170 * 1024) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onerror = () => reject(new Error(`Não foi possível ler ${file.name}.`))
@@ -84,17 +87,48 @@ function compressImage(file) {
           context.clearRect(0, 0, canvas.width, canvas.height)
           context.drawImage(img, 0, 0, canvas.width, canvas.height)
           dataUrl = canvas.toDataURL('image/jpeg', quality)
-          if (dataUrl.length <= 140 * 1024) return resolve(dataUrl)
+          if (dataUrl.length <= targetBytes) return resolve(dataUrl)
           if (quality > 0.42) quality -= 0.08
           else { maxDimension = Math.round(maxDimension * 0.82); quality = 0.62 }
         }
-        if (dataUrl && dataUrl.length <= 170 * 1024) resolve(dataUrl)
+        if (dataUrl && dataUrl.length <= maxBytes) resolve(dataUrl)
         else reject(new Error(`A foto ${file.name} ficou muito grande mesmo após a compressão. Escolha outra imagem ou reduza sua resolução.`))
       }
       img.src = reader.result
     }
     reader.readAsDataURL(file)
   })
+}
+
+async function prepareListingPhotos(photos) {
+  const selectedPhotos = photos.filter(Boolean)
+  if (selectedPhotos.length > MAX_LISTING_PHOTOS) {
+    throw new Error(`Você pode enviar no máximo ${MAX_LISTING_PHOTOS} fotos.`)
+  }
+
+  const photoUrls = []
+  for (const photo of selectedPhotos) {
+    photoUrls.push(typeof photo === 'string' ? photo : await compressImage(photo))
+  }
+  const photoBytes = photoUrls.reduce((total, photo) => total + photo.length, 0)
+  if (photoBytes <= MAX_LISTING_PHOTO_BYTES) return photoUrls
+  if (selectedPhotos.length <= 4) {
+    throw new Error('As fotos ultrapassaram o limite seguro de 700 KB. Remova uma foto ou escolha imagens menores.')
+  }
+
+  // Só recomprime quando o conjunto excede o limite e dá mais espaço à capa.
+  const coverBytes = 140 * 1024
+  const detailBytes = Math.floor((MAX_LISTING_PHOTO_BYTES - coverBytes) / (selectedPhotos.length - 1))
+  for (const [index, photo] of selectedPhotos.entries()) {
+    const limit = index === 0 ? coverBytes : detailBytes
+    if (photoUrls[index].length <= limit) continue
+
+    const file = typeof photo === 'string'
+      ? new File([await (await fetch(photo)).blob()], `foto ${index + 1}`)
+      : photo
+    photoUrls[index] = await compressImage(file, limit, limit)
+  }
+  return photoUrls
 }
 
 // Máscara somente de reais inteiros: "129000" vira "129.000".
@@ -736,7 +770,7 @@ function App() {
         if (!item || typeof item.id !== 'string' || !/^[a-zA-Z0-9]{1,100}$/.test(item.id) ||
             typeof item.ownerUid !== 'string' || !item.ownerUid ||
             typeof item.title !== 'string' || typeof item.description !== 'string' ||
-            !Array.isArray(item.photoUrls) || item.photoUrls.length > 4 ||
+            !Array.isArray(item.photoUrls) || item.photoUrls.length > MAX_LISTING_PHOTOS ||
             !item.photoUrls.every(x => typeof x === 'string') ||
             typeof item.price !== 'number' || !Number.isFinite(item.price) || item.price <= 0 ||
             typeof item.city !== 'string' || typeof item.state !== 'string' ||
@@ -1183,7 +1217,7 @@ function App() {
     if (!uf || !city) return setNotice('Informe o estado e a cidade do veículo.')
     if (!statesList.some(item => item.sigla === uf)) return setNotice('Informe uma UF válida, como MG ou SP.')
     if (!citiesList.some(item => item.nome.toLocaleLowerCase('pt-BR') === city.trim().toLocaleLowerCase('pt-BR'))) return setNotice('Selecione uma cidade válida da lista de municípios.')
-    if (photos.length > 4) return setNotice('Você pode enviar no máximo 4 fotos.')
+    if (photos.length > MAX_LISTING_PHOTOS) return setNotice(`Você pode enviar no máximo ${MAX_LISTING_PHOTOS} fotos.`)
     if (description.trim().length > 5000) return setNotice('A descrição deve ter no máximo 5.000 caracteres.')
     setBusy(true)
     try {
@@ -1192,10 +1226,7 @@ function App() {
       await currentFirebaseUser.reload()
       await currentFirebaseUser.getIdToken(true)
       if (currentFirebaseUser.uid !== ADMIN_UID && !currentFirebaseUser.emailVerified) throw new Error('Confirme seu e-mail antes de publicar.')
-      const photoUrls = []
-      for (const photo of photos.filter(Boolean)) photoUrls.push(typeof photo === 'string' ? photo : await compressImage(photo))
-      const totalPhotoBytes = photoUrls.reduce((total, photo) => total + photo.length, 0)
-      if (totalPhotoBytes > 700 * 1024) throw new Error('As fotos ultrapassaram o limite seguro de 700 KB. Remova uma foto ou escolha imagens menores.')
+      const photoUrls = await prepareListingPhotos(photos)
 
       const listingRef = await addDoc(collection(db, 'listings'), {
         title: title.trim(),
@@ -1254,7 +1285,7 @@ function App() {
     setModelYear(item.modelYear != null ? String(item.modelYear) : '')
     setUf(item.state || '')
     setCity(item.city || '')
-    const existingPhotos = Array.isArray(item.photoUrls) ? item.photoUrls.slice(0, 4) : []
+    const existingPhotos = Array.isArray(item.photoUrls) ? item.photoUrls.slice(0, MAX_LISTING_PHOTOS) : []
     setPhotos(existingPhotos)
     setPhotoPreviews(existingPhotos)
     setSelected(null)
@@ -1277,10 +1308,7 @@ function App() {
       await auth.currentUser.reload()
       await auth.currentUser.getIdToken(true)
       if (auth.currentUser.uid !== ADMIN_UID && !auth.currentUser.emailVerified) throw new Error('Confirme seu e-mail antes de editar anúncios.')
-      const photoUrls = []
-      for (const photo of photos.filter(Boolean)) photoUrls.push(typeof photo === 'string' ? photo : await compressImage(photo))
-      const totalPhotoBytes = photoUrls.reduce((total, photo) => total + photo.length, 0)
-      if (totalPhotoBytes > 700 * 1024) throw new Error('As fotos ultrapassaram o limite seguro de 700 KB. Remova uma foto ou escolha imagens menores.')
+      const photoUrls = await prepareListingPhotos(photos)
       const updatedFields = {
         title: title.trim(),
         titleWords: titleSearchIndex(title),
@@ -1498,8 +1526,8 @@ function App() {
         <button className="secondary full" onClick={logout}>Sair da conta</button>
       </>}
       {modal === 'auth' && <><span className="eyebrow dark">BEM-VINDO AO SÓ ELÉTRICOS</span><h2>Entre ou crie sua conta</h2><p className="form-help">Sua conta é protegida e pode ser acessada em diferentes dispositivos usando o mesmo e-mail e senha.</p><label>E-mail</label><input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="voce@email.com"/><label>Senha</label><input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="Mínimo de 6 caracteres"/><button className="primary full" disabled={busy} onClick={login}>Entrar</button><button className="secondary full" disabled={busy} onClick={register}>Criar conta</button><button className="secondary full" onClick={recoverPassword}>Esqueci minha senha</button></>}
-      {modal === 'publish' && <><span className="eyebrow dark">ANUNCIE GRÁTIS</span><h2>Cadastre seu veículo</h2><p className="form-help">Até 4 fotos, comprimidas automaticamente para economizar espaço. O limite total das imagens é de 700 KB por anúncio.</p><label>Fotos (até 4, anexadas individualmente)</label><div className="photo-slots">{[0,1,2,3].map(index => <div className="photo-slot" key={index}><label className="upload-area"><ImagePlus size={17}/><span>{photoPreviews[index] ? `Trocar foto ${index + 1}` : `Anexar foto ${index + 1}`}</span><input type="file" accept="image/*" onChange={e => { addPhotoAt(index, e.target.files?.[0]); e.target.value = '' }}/></label>{photoPreviews[index] && <div className="photo-preview"><img src={photoPreviews[index]} alt={`Prévia da foto ${index + 1}`}/><button type="button" onClick={() => removePhotoAt(index)} aria-label={`Remover foto ${index + 1}`}><X size={14}/></button></div>}</div>)}</div><small className="file-list">{photos.filter(Boolean).length} de 4 fotos selecionadas</small><ListingLocationFields uf={uf} setUf={setUf} city={city} setCity={setCity} statesList={statesList} citiesList={citiesList} citiesLoading={citiesLoading} /><label>Tipo de veículo</label><div className="two-fields" style={{marginBottom: 12}}><label style={{display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer'}}><input type="radio" name="vehicleType" value="electric" checked={vehicleType === 'electric'} onChange={() => setVehicleType('electric')} style={{width: 'auto'}}/> Elétrico</label><label style={{display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer'}}><input type="radio" name="vehicleType" value="hybrid" checked={vehicleType === 'hybrid'} onChange={() => setVehicleType('hybrid')} style={{width: 'auto'}}/> Híbrido</label></div><YearFields manufactureYear={manufactureYear} setManufactureYear={setManufactureYear} modelYear={modelYear} setModelYear={setModelYear}/><label>Título do anúncio</label><input value={title} onChange={e => setTitle(e.target.value)} placeholder="Ex.: BYD Dolphin Plus 2025"/><label>Valor do veículo (R$)</label><input inputMode="numeric" type="text" autoComplete="off" value={price} onChange={e => setPrice(formatPriceEditing(e.target.value))} placeholder="Ex.: 129.900"/><label>Descrição</label><textarea value={description} onChange={e => setDescription(e.target.value)} rows="5" placeholder="Descreva o veículo, ano, quilometragem, autonomia, estado de conservação..."/><button className="primary full" disabled={busy} onClick={publish}>{busy ? 'Salvando...' : 'Publicar anúncio'}</button></>}
-      {modal === 'edit' && <><span className="eyebrow dark">ATUALIZE SEU ANÚNCIO</span><h2>Editar veículo</h2><p className="form-help">Altere os dados e substitua ou remova as fotos. As mudanças serão aplicadas ao anúncio publicado.</p><label>Fotos (até 4, anexadas individualmente)</label><div className="photo-slots">{[0,1,2,3].map(index => <div className="photo-slot" key={index}><label className="upload-area"><ImagePlus size={17}/><span>{photoPreviews[index] ? `Trocar foto ${index + 1}` : `Anexar foto ${index + 1}`}</span><input type="file" accept="image/*" onChange={e => { addPhotoAt(index, e.target.files?.[0]); e.target.value = '' }}/></label>{photoPreviews[index] && <div className="photo-preview"><img src={photoPreviews[index]} alt={`Prévia da foto ${index + 1}`}/><button type="button" onClick={() => removePhotoAt(index)} aria-label={`Remover foto ${index + 1}`}><X size={14}/></button></div>}</div>)}</div><small className="file-list">{photos.filter(Boolean).length} de 4 fotos selecionadas</small><ListingLocationFields uf={uf} setUf={setUf} city={city} setCity={setCity} statesList={statesList} citiesList={citiesList} citiesLoading={citiesLoading} /><label>Tipo de veículo</label><div className="two-fields" style={{marginBottom: 12}}><label style={{display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer'}}><input type="radio" name="vehicleType" value="electric" checked={vehicleType === 'electric'} onChange={() => setVehicleType('electric')} style={{width: 'auto'}}/> Elétrico</label><label style={{display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer'}}><input type="radio" name="vehicleType" value="hybrid" checked={vehicleType === 'hybrid'} onChange={() => setVehicleType('hybrid')} style={{width: 'auto'}}/> Híbrido</label></div><YearFields manufactureYear={manufactureYear} setManufactureYear={setManufactureYear} modelYear={modelYear} setModelYear={setModelYear}/><label>Título do anúncio</label><input value={title} onChange={e => setTitle(e.target.value)} placeholder="Ex.: BYD Dolphin Plus 2025"/><label>Valor do veículo (R$)</label><input inputMode="numeric" type="text" autoComplete="off" value={price} onChange={e => setPrice(formatPriceEditing(e.target.value))} placeholder="Ex.: 129.900"/><label>Descrição</label><textarea value={description} onChange={e => setDescription(e.target.value)} rows="5" placeholder="Descreva o veículo, ano, quilometragem, autonomia, estado de conservação..."/><button className="primary full" disabled={busy} onClick={saveListingChanges}>{busy ? 'Salvando...' : 'Salvar alterações'}</button></>}
+      {modal === 'publish' && <><span className="eyebrow dark">ANUNCIE GRÁTIS</span><h2>Cadastre seu veículo</h2><p className="form-help">Até {MAX_LISTING_PHOTOS} fotos, comprimidas automaticamente para economizar espaço. O limite total das imagens é de 700 KB por anúncio.</p><label>Fotos (até {MAX_LISTING_PHOTOS}, anexadas individualmente)</label><div className="photo-slots">{PHOTO_SLOTS.map(index => <div className="photo-slot" key={index}><label className="upload-area"><ImagePlus size={17}/><span>{photoPreviews[index] ? `Trocar foto ${index + 1}` : `Anexar foto ${index + 1}`}</span><input type="file" accept="image/*" onChange={e => { addPhotoAt(index, e.target.files?.[0]); e.target.value = '' }}/></label>{photoPreviews[index] && <div className="photo-preview"><img src={photoPreviews[index]} alt={`Prévia da foto ${index + 1}`}/><button type="button" onClick={() => removePhotoAt(index)} aria-label={`Remover foto ${index + 1}`}><X size={14}/></button></div>}</div>)}</div><small className="file-list">{photos.filter(Boolean).length} de {MAX_LISTING_PHOTOS} fotos selecionadas</small><ListingLocationFields uf={uf} setUf={setUf} city={city} setCity={setCity} statesList={statesList} citiesList={citiesList} citiesLoading={citiesLoading} /><label>Tipo de veículo</label><div className="two-fields" style={{marginBottom: 12}}><label style={{display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer'}}><input type="radio" name="vehicleType" value="electric" checked={vehicleType === 'electric'} onChange={() => setVehicleType('electric')} style={{width: 'auto'}}/> Elétrico</label><label style={{display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer'}}><input type="radio" name="vehicleType" value="hybrid" checked={vehicleType === 'hybrid'} onChange={() => setVehicleType('hybrid')} style={{width: 'auto'}}/> Híbrido</label></div><YearFields manufactureYear={manufactureYear} setManufactureYear={setManufactureYear} modelYear={modelYear} setModelYear={setModelYear}/><label>Título do anúncio</label><input value={title} onChange={e => setTitle(e.target.value)} placeholder="Ex.: BYD Dolphin Plus 2025"/><label>Valor do veículo (R$)</label><input inputMode="numeric" type="text" autoComplete="off" value={price} onChange={e => setPrice(formatPriceEditing(e.target.value))} placeholder="Ex.: 129.900"/><label>Descrição</label><textarea value={description} onChange={e => setDescription(e.target.value)} rows="5" placeholder="Descreva o veículo, ano, quilometragem, autonomia, estado de conservação..."/><button className="primary full" disabled={busy} onClick={publish}>{busy ? 'Salvando...' : 'Publicar anúncio'}</button></>}
+      {modal === 'edit' && <><span className="eyebrow dark">ATUALIZE SEU ANÚNCIO</span><h2>Editar veículo</h2><p className="form-help">Altere os dados e substitua ou remova as fotos. As mudanças serão aplicadas ao anúncio publicado.</p><label>Fotos (até {MAX_LISTING_PHOTOS}, anexadas individualmente)</label><div className="photo-slots">{PHOTO_SLOTS.map(index => <div className="photo-slot" key={index}><label className="upload-area"><ImagePlus size={17}/><span>{photoPreviews[index] ? `Trocar foto ${index + 1}` : `Anexar foto ${index + 1}`}</span><input type="file" accept="image/*" onChange={e => { addPhotoAt(index, e.target.files?.[0]); e.target.value = '' }}/></label>{photoPreviews[index] && <div className="photo-preview"><img src={photoPreviews[index]} alt={`Prévia da foto ${index + 1}`}/><button type="button" onClick={() => removePhotoAt(index)} aria-label={`Remover foto ${index + 1}`}><X size={14}/></button></div>}</div>)}</div><small className="file-list">{photos.filter(Boolean).length} de {MAX_LISTING_PHOTOS} fotos selecionadas</small><ListingLocationFields uf={uf} setUf={setUf} city={city} setCity={setCity} statesList={statesList} citiesList={citiesList} citiesLoading={citiesLoading} /><label>Tipo de veículo</label><div className="two-fields" style={{marginBottom: 12}}><label style={{display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer'}}><input type="radio" name="vehicleType" value="electric" checked={vehicleType === 'electric'} onChange={() => setVehicleType('electric')} style={{width: 'auto'}}/> Elétrico</label><label style={{display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer'}}><input type="radio" name="vehicleType" value="hybrid" checked={vehicleType === 'hybrid'} onChange={() => setVehicleType('hybrid')} style={{width: 'auto'}}/> Híbrido</label></div><YearFields manufactureYear={manufactureYear} setManufactureYear={setManufactureYear} modelYear={modelYear} setModelYear={setModelYear}/><label>Título do anúncio</label><input value={title} onChange={e => setTitle(e.target.value)} placeholder="Ex.: BYD Dolphin Plus 2025"/><label>Valor do veículo (R$)</label><input inputMode="numeric" type="text" autoComplete="off" value={price} onChange={e => setPrice(formatPriceEditing(e.target.value))} placeholder="Ex.: 129.900"/><label>Descrição</label><textarea value={description} onChange={e => setDescription(e.target.value)} rows="5" placeholder="Descreva o veículo, ano, quilometragem, autonomia, estado de conservação..."/><button className="primary full" disabled={busy} onClick={saveListingChanges}>{busy ? 'Salvando...' : 'Salvar alterações'}</button></>}
     </section></div>}
     {notice && <div className="toast" role="status">{notice}<button onClick={() => setNotice('')}><X size={16}/></button></div>}
   </div>
