@@ -4,6 +4,7 @@ import {
   X, Mail, Upload, Zap, MapPin, Trash2, ArrowLeft, Pencil, ImagePlus
 } from 'lucide-react'
 import { auth, db, firebaseReady } from './firebase'
+import brazilBoltLogo from './assets/raio-brasil.png'
 import { signInAnonymously, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, sendEmailVerification, updatePassword, reauthenticateWithCredential, EmailAuthProvider } from 'firebase/auth'
 import { addDoc, collection, getDoc, getDocs, query, orderBy, serverTimestamp, deleteDoc, doc, setDoc, updateDoc, where, limit, startAfter, getCountFromServer, documentId, runTransaction, Timestamp } from 'firebase/firestore'
 
@@ -1389,8 +1390,8 @@ function App() {
     <div className="sticky-top-stack">
     <header className="header">
       <a className="brand" href="#" onClick={() => { setSelected(null); setModal('') }}>
-        <span className="brand-mark"><CarFront size={25}/><Zap size={12}/></span>
-        <span>SÓ<span className="brand-green">ELÉTRICOS</span><small>CLASSIFICADOS DE VEÍCULOS ELÉTRICOS</small></span>
+        <span className="brand-mark"><img src={brazilBoltLogo} alt=""/></span>
+        <span>Só Eletricos Brasil<small>CLASSIFICADOS DE VEÍCULOS ELÉTRICOS</small></span>
       </a>
       <div className="header-visitor-city"><MapPin size={15}/><span>{visitorPlace ? `${visitorPlace.city} - ${visitorPlace.state}` : 'Sua cidade'}</span><button type="button" onClick={openCityDialog}>Alterar</button></div>
       <nav>
