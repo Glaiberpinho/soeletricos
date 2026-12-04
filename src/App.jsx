@@ -32,6 +32,26 @@ function friendlyError(error, fallback = 'Não foi possível concluir a operaç�
 }
 
 const PAGE_SIZE = 18
+const VISITOR_CITY_KEY = 'soeletricos-visitor-city-v1'
+const VISITOR_CITY_DISMISSED_KEY = 'soeletricos-city-dismissed-v1'
+const IP_CITY_CACHE_KEY = 'soeletricos-ip-city-v1'
+const IP_CITY_CACHE_MS = 30 * 60 * 1000
+
+function isVisitorPlace(value) {
+  return Boolean(typeof value?.city === 'string' && value.city.trim() && /^[A-Z]{2}$/.test(value.state || ''))
+}
+
+function initialVisitorPlace() {
+  try {
+    const manualPlace = JSON.parse(localStorage.getItem(VISITOR_CITY_KEY))
+    if (isVisitorPlace(manualPlace)) return manualPlace
+  } catch {}
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(IP_CITY_CACHE_KEY))
+    if (cached?.expiresAt > Date.now() && isVisitorPlace(cached.place)) return cached.place
+  } catch {}
+  return null
+}
 const CURRENT_YEAR = new Date().getFullYear()
 const YEAR_OPTIONS = Array.from({ length: CURRENT_YEAR - 1900 + 3 }, (_, i) => CURRENT_YEAR + 2 - i)
 function listingYears(item) {
@@ -209,14 +229,14 @@ function CampaignSlot({ campaigns, position }) {
     ? <section className="top-ad" aria-label="Espaço publicitário superior"><span className="ad-label">PUBLICIDADE</span><div><strong>SEU ANÚNCIO AQUI</strong><small>Espaço para banner publicitário horizontal</small></div></section>
     : <aside className="side-ad"><span>PUBLICIDADE</span><strong>SEU<br/>ANÚNCIO<br/>AQUI</strong><small>Banner vertical</small></aside>
   return horizontal
-    ? <section className="top-ad campaign-ad" aria-label="Publicidade local"><span className="ad-label">PUBLICIDADE</span><a href={campaign.destinationUrl} target="_blank" rel="noopener noreferrer sponsored" aria-label={`Abrir publicidade de ${campaign.name}`}><picture style={{ display: 'block', width: '100%', height: '100%' }}>{campaign.mobileImageUrl && <source media="(max-width: 760px) and (orientation: portrait)" srcSet={campaign.mobileImageUrl} />}<img src={campaign.imageUrl} alt={campaign.name} style={{ display: 'block', width: '100%', height: '100%', objectFit: 'contain' }} /></picture></a></section>
-    : <aside className="side-ad campaign-ad" aria-label="Publicidade local"><span className="ad-label">PUBLICIDADE</span><a href={campaign.destinationUrl} target="_blank" rel="noopener noreferrer sponsored" aria-label={`Abrir publicidade de ${campaign.name}`}><img src={campaign.imageUrl} alt={campaign.name}/></a></aside>
+    ? <section className="top-ad campaign-ad" aria-label="Publicidade local"><span className="ad-label">PUBLICIDADE</span><a href={campaign.destinationUrl} target="_blank" rel="noopener noreferrer sponsored" aria-label={`Abrir publicidade de ${campaign.name}`}><picture style={{ display: 'block', width: '100%', height: '100%' }}>{campaign.mobileImageUrl && <source media="(max-width: 760px) and (orientation: portrait)" srcSet={campaign.mobileImageUrl} />}<img src={campaign.imageUrl} alt={campaign.name} fetchPriority="high" decoding="async" style={{ display: 'block', width: '100%', height: '100%', objectFit: 'contain' }} /></picture></a></section>
+    : <aside className="side-ad campaign-ad" aria-label="Publicidade local"><span className="ad-label">PUBLICIDADE</span><a href={campaign.destinationUrl} target="_blank" rel="noopener noreferrer sponsored" aria-label={`Abrir publicidade de ${campaign.name}`}><img src={campaign.imageUrl} alt={campaign.name} loading="lazy" decoding="async"/></a></aside>
 }
 
-function AdCard({ item, onOpen }) {
+function AdCard({ item, eager, onOpen }) {
   return <button className="ad-card" onClick={() => onOpen(item)}>
     <div className="ad-photo">
-      <img src={item.photoUrls?.[0] || 'https://placehold.co/600x400/eaf1ed/426354?text=Foto+do+veiculo'} alt={item.title} />
+      <img src={item.photoUrls?.[0] || 'https://placehold.co/600x400/eaf1ed/426354?text=Foto+do+veiculo'} alt={item.title} loading={eager ? 'eager' : 'lazy'} decoding="async" />
       <span className="electric-tag"><Zap size={12}/> {item.vehicleType === 'hybrid' ? 'Híbrido' : 'Elétrico'}</span>
     </div>
     <div className="ad-info">
@@ -431,9 +451,10 @@ function App() {
   const [listings, setListings] = useState([])
   const [listingsLoading, setListingsLoading] = useState(false)
   const [shown, setShown] = useState([])
-  const [resultTotal, setResultTotal] = useState(0)
+  const [shownView, setShownView] = useState(null)
+  const [resultTotal, setResultTotal] = useState(null)
   const [resultsRevision, setResultsRevision] = useState(0)
-  const [loadingResults, setLoadingResults] = useState(false)
+  const [loadingResults, setLoadingResults] = useState(firebaseReady)
   const [filterCity, setFilterCity] = useState('')
   const [filterCityInput, setFilterCityInput] = useState('')
   const [filterCities, setFilterCities] = useState([])
@@ -445,11 +466,10 @@ function App() {
   const [newPassword, setNewPassword] = useState('')
   const [currentPassword, setCurrentPassword] = useState('')
   const resultRequest = useRef(0)
-  const pageCursors = useRef({ key: "", cursors: [] })
+  const pageCursors = useRef({ searchKey: null, revision: null, cursors: [] })
+  const searchTimer = useRef(null)
 
   // Cidade da publicidade é independente do filtro de busca de veículos.
-  const VISITOR_CITY_KEY = 'soeletricos-visitor-city-v1'
-  const VISITOR_CITY_DISMISSED_KEY = 'soeletricos-city-dismissed-v1'
   const [cityDialogOpen, setCityDialogOpen] = useState(() => {
     try { return !localStorage.getItem(VISITOR_CITY_KEY) && localStorage.getItem(VISITOR_CITY_DISMISSED_KEY) !== '1' }
     catch { return true }
@@ -462,15 +482,11 @@ function App() {
   const [cityChoiceError, setCityChoiceError] = useState('')
   // Impede que uma resposta tardia do IP sobrescreva a cidade que a pessoa começou a digitar.
   const cityChoiceTouchedRef = useRef(false)
-  const [visitorPlace, setVisitorPlace] = useState(() => {
-    try {
-      const value = JSON.parse(localStorage.getItem(VISITOR_CITY_KEY) || 'null')
-      return value && value.city && /^[A-Z]{2}$/.test(value.state || '') ? value : null
-    } catch { return null }
-  })
+  const cityConfirmedRef = useRef(false)
+  const [visitorPlace, setVisitorPlace] = useState(initialVisitorPlace)
   const [promoVideos, setPromoVideos] = useState([])
   const [promoLoaded, setPromoLoaded] = useState(false)
-  const [visitorPlaceReady, setVisitorPlaceReady] = useState(false)
+  const [visitorPlaceReady, setVisitorPlaceReady] = useState(Boolean(visitorPlace))
   const [promoClosed, setPromoClosed] = useState(false)
   const [promoName, setPromoName] = useState('')
   const [promoState, setPromoState] = useState('')
@@ -480,6 +496,7 @@ function App() {
   const [promoEnd, setPromoEnd] = useState('')
   const [editingPromoId, setEditingPromoId] = useState(null)
   const [campaigns, setCampaigns] = useState([])
+  const [campaignAdminStatus, setCampaignAdminStatus] = useState('loading')
   const [campaignName, setCampaignName] = useState('')
   const [campaignCity, setCampaignCity] = useState('')
   const [campaignState, setCampaignState] = useState('')
@@ -491,8 +508,10 @@ function App() {
   const [campaignEnd, setCampaignEnd] = useState('')
   const [editingCampaignId, setEditingCampaignId] = useState(null)
   const [search, setSearch] = useState('')
+  const [querySearch, setQuerySearch] = useState('')
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState(null)
+  const resultView = JSON.stringify([filterCity, querySearch, page])
   // Permite abrir diretamente o anuncio que foi compartilhado no e-mail.
   // Não depende de aparecer na primeira pagina da vitrine ou de filtros ativos.
   useEffect(() => {
@@ -562,21 +581,23 @@ function App() {
   useEffect(() => {
     // Sem solicitação de GPS, tanto no celular quanto no computador.
     // Uma cidade escolhida manualmente sempre tem prioridade sobre o IP.
-    let active = true
-    let hasSavedCity = false
-    try { hasSavedCity = !!localStorage.getItem(VISITOR_CITY_KEY) } catch {}
-    if (hasSavedCity && visitorPlace) {
-      setVisitorPlaceReady(true)
-      return () => { active = false }
+    if (visitorPlace) {
+      if (cityDialogOpen) setCityChoiceText(current => current || `${visitorPlace.city} - ${visitorPlace.state}`)
+      return
     }
+    let active = true
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 6000)
     fetch('https://ipwho.is/', { signal: controller.signal })
       .then(r => { if (!r.ok) throw Error('IP indisponível'); return r.json() })
       .then(data => {
-        if (!active || data.error || data.country_code !== 'BR' || !data.city || !/^[A-Z]{2}$/.test(data.region_code || '')) return
+        if (!active || cityConfirmedRef.current || data.error || data.country_code !== 'BR' || !data.city || !/^[A-Z]{2}$/.test(data.region_code || '')) return
         try { if (localStorage.getItem(VISITOR_CITY_KEY)) return } catch {}
         const place = { city: String(data.city).trim(), state: data.region_code }
+        if (!isVisitorPlace(place)) return
+        try {
+          sessionStorage.setItem(IP_CITY_CACHE_KEY, JSON.stringify({ place, expiresAt: Date.now() + IP_CITY_CACHE_MS }))
+        } catch {}
         setVisitorPlace(place)
         if (!cityChoiceTouchedRef.current) setCityChoiceText(current => current || `${place.city} - ${place.state}`)
         // A sugestão por IP não é uma confirmação manual.
@@ -633,6 +654,7 @@ function App() {
       setCityChoiceMenuOpen(true)
       return
     }
+    cityConfirmedRef.current = true
     setVisitorPlace(chosen)
     setVisitorPlaceReady(true)
     setPromoClosed(false)
@@ -661,10 +683,23 @@ function App() {
 
   useEffect(() => {
     if (!firebaseReady) return
-    getDocs(collection(db, 'campaigns'))
-      .then(snapshot => setCampaigns(snapshot.docs.map(d => ({ id: d.id, ...d.data() }))))
-      .catch(error => console.warn('Publicidade indisponível:', error))
-  }, [])
+    let current = true
+    setCampaignAdminStatus('loading')
+    const allCampaigns = collection(db, 'campaigns')
+    const publicCampaigns = query(allCampaigns, where('active', '==', true))
+    getDocs(isAdmin ? allCampaigns : publicCampaigns)
+      .then(snapshot => {
+        if (!current) return
+        setCampaigns(snapshot.docs.map(d => ({ id: d.id, ...d.data() })))
+        if (isAdmin) setCampaignAdminStatus('ready')
+      })
+      .catch(error => {
+        if (!current) return
+        console.warn('Publicidade indisponível:', error)
+        if (isAdmin) setCampaignAdminStatus('error')
+      })
+    return () => { current = false }
+  }, [isAdmin])
 
   useEffect(() => {
     if (!firebaseReady) { setPromoLoaded(true); return }
@@ -1058,16 +1093,22 @@ function App() {
     finally { setListingsLoading(false) }
   }
 
-  // Uma ou duas palavras ou prefixos: índice direto e contagem no servidor.
-  // Três ou mais: filtra os candidatos da primeira dupla.
-  // Não baixa a coleção inteira sem filtro para a vitrine.
+  // A contagem é independente da consulta que preenche a página.
   useEffect(() => {
     if (!firebaseReady) return
     const requestId = ++resultRequest.current
-    const timeout = setTimeout(async () => {
+    const isCurrent = () => requestId === resultRequest.current
+    const searchKey = JSON.stringify([filterCity, querySearch])
+    if (pageCursors.current.searchKey !== searchKey) setResultTotal(null)
+    if (pageCursors.current.searchKey !== searchKey || pageCursors.current.revision !== resultsRevision) {
+      pageCursors.current = { searchKey, revision: resultsRevision, cursors: [] }
+    }
+    const { cursors } = pageCursors.current
+
+    async function loadResults() {
       setLoadingResults(true)
       try {
-        const tokens = titleTokens(search)
+        const tokens = titleTokens(querySearch)
         const constraints = [where('createdAt', '>=', new Date(NEW_LISTINGS_FROM))]
         if (filterCity) {
           const [state, ...cityParts] = filterCity.split('|')
@@ -1075,50 +1116,82 @@ function App() {
         }
         if (tokens.length) constraints.push(where('titleWords', 'array-contains', titleSearchKey(tokens)))
         const base = query(collection(db, 'listings'), ...constraints)
-        let total = 0
-        let found = []
-        if (tokens.length <= 2) {
-          const countSnap = await getCountFromServer(base)
-          total = countSnap.data().count
-          const key = `${filterCity}|${search}|${resultsRevision}`
-          if (pageCursors.current.key !== key) pageCursors.current = { key, cursors: [] }
-          const cursors = pageCursors.current.cursors
-          for (let i = cursors.length + 1; i < page; i++) {
-            const previous = i === 1 ? null : cursors[i - 2]
-            const skipped = await getDocs(query(base, orderBy('createdAt', 'desc'), ...(previous ? [startAfter(previous)] : []), limit(PAGE_SIZE)))
-            if (!skipped.docs.length) break
-            cursors[i - 1] = skipped.docs[skipped.docs.length - 1]
-          }
-          const previous = page === 1 ? null : cursors[page - 2]
-          const snap = await getDocs(query(base, orderBy('createdAt', 'desc'), ...(previous ? [startAfter(previous)] : []), limit(PAGE_SIZE)))
-          if (snap.docs.length) cursors[page - 1] = snap.docs[snap.docs.length - 1]
-          found = snap.docs.map(d => ({ id: d.id, ...d.data() }))
-        } else {
-          // Para 3+ termos, verifica somente candidatos da primeira dupla.
-          let cursor = null
-          do {
-            const snap = await getDocs(query(base, orderBy('createdAt', 'desc'), ...(cursor ? [startAfter(cursor)] : []), limit(100)))
-            if (!snap.size) break
-            for (const d of snap.docs) {
-              const item = { id: d.id, ...d.data() }
-              if (matchesTitle(item, tokens)) {
-                if (total >= (page - 1) * PAGE_SIZE && found.length < PAGE_SIZE) found.push(item)
-                total++
-              }
-            }
-            cursor = snap.docs[snap.docs.length - 1]
-            if (snap.size < 100) break
-          } while (true)
-        }
-        if (requestId === resultRequest.current) { setResultTotal(total); setShown(found) }
-      } catch (error) { console.error(error); if (requestId === resultRequest.current) { setShown([]); setResultTotal(0); setNotice('Não foi possível pesquisar anúncios. Tente novamente em instantes.') } }
-      finally { if (requestId === resultRequest.current) setLoadingResults(false) }
-    }, 250)
-    return () => { clearTimeout(timeout); resultRequest.current++ }
-  }, [search, filterCity, page, resultsRevision])
+        const ordered = query(base, orderBy('createdAt', 'desc'))
 
-  const pages = Math.max(1, Math.ceil(resultTotal / PAGE_SIZE))
-  function doSearch(value) { setSearch(value); setPage(1) }
+        if (tokens.length <= 2) {
+          const readPage = cursor => getDocs(query(ordered, ...(cursor ? [startAfter(cursor)] : []), limit(PAGE_SIZE)))
+          const pageRequest = (async () => {
+            for (let i = cursors.length + 1; i < page; i++) {
+              const skipped = await readPage(cursors[i - 2])
+              if (!isCurrent() || !skipped.docs.length) return []
+              cursors[i - 1] = skipped.docs[skipped.docs.length - 1]
+            }
+            const snap = await readPage(cursors[page - 2])
+            if (isCurrent() && snap.docs.length) cursors[page - 1] = snap.docs[snap.docs.length - 1]
+            return snap.docs.map(d => ({ id: d.id, ...d.data() }))
+          })()
+
+          getCountFromServer(base)
+            .then(snapshot => { if (isCurrent()) setResultTotal(snapshot.data().count) })
+            .catch(error => { if (isCurrent()) console.warn('Contagem de anúncios indisponível:', error) })
+
+          const found = await pageRequest
+          if (isCurrent()) {
+            setShown(found)
+            setShownView(resultView)
+          }
+          return
+        }
+
+        // Para 3+ termos, verifica somente candidatos da primeira dupla.
+        let total = 0
+        const found = []
+        let cursor = null
+        do {
+          const snap = await getDocs(query(ordered, ...(cursor ? [startAfter(cursor)] : []), limit(100)))
+          if (!isCurrent()) return
+          if (!snap.size) break
+          for (const d of snap.docs) {
+            const item = { id: d.id, ...d.data() }
+            if (matchesTitle(item, tokens)) {
+              if (total >= (page - 1) * PAGE_SIZE && found.length < PAGE_SIZE) found.push(item)
+              total++
+            }
+          }
+          cursor = snap.docs[snap.docs.length - 1]
+          if (snap.size < 100) break
+        } while (true)
+        setResultTotal(total)
+        setShown(found)
+        setShownView(resultView)
+      } catch (error) {
+        if (!isCurrent()) return
+        console.error(error)
+        setShown([])
+        setNotice('Não foi possível pesquisar anúncios. Tente novamente em instantes.')
+      } finally {
+        if (isCurrent()) setLoadingResults(false)
+      }
+    }
+
+    loadResults()
+    return () => { resultRequest.current++ }
+  }, [querySearch, filterCity, page, resultsRevision, resultView])
+
+  const pages = Math.max(1, Math.ceil((resultTotal ?? 0) / PAGE_SIZE))
+  useEffect(() => () => clearTimeout(searchTimer.current), [])
+
+  function applySearch(value) {
+    clearTimeout(searchTimer.current)
+    setQuerySearch(value)
+    setPage(1)
+  }
+
+  function doSearch(value) {
+    setSearch(value)
+    clearTimeout(searchTimer.current)
+    searchTimer.current = setTimeout(() => applySearch(value), 250)
+  }
 
   async function resendVerification() {
     const current = auth.currentUser
@@ -1258,11 +1331,11 @@ function App() {
       setPage(1)
       setResultsRevision(current => current + 1)
       const matchesCity = !filterCity || filterCity === `${uf}|${city}`
-      const tokens = titleTokens(search)
+      const tokens = titleTokens(querySearch)
       const matchesSearch = !tokens.length || matchesTitle(publishedItem, tokens)
       if (matchesCity && matchesSearch) {
         setShown(current => [publishedItem, ...current.filter(item => item.id !== listingRef.id)].slice(0, PAGE_SIZE))
-        setResultTotal(current => current + 1)
+        setResultTotal(current => current === null ? null : current + 1)
       }
       setTitle(''); setDescription(''); setPrice(''); setVehicleType('electric'); setManufactureYear(''); setModelYear(''); setPhotos([]); setPhotoPreviews([]); setUf(''); setCity(''); setModal('')
       await loadListings()
@@ -1397,7 +1470,7 @@ function App() {
       setListings(current => current.filter(listing => listing.id !== item.id))
       setShown(current => current.filter(listing => listing.id !== item.id))
       if (shown.some(listing => listing.id === item.id)) {
-        setResultTotal(current => Math.max(0, current - 1))
+        setResultTotal(current => current === null ? null : Math.max(0, current - 1))
       }
       setSelected(current => current?.id === item.id ? null : current)
       setPage(1)
@@ -1464,12 +1537,12 @@ function App() {
     </div>
 
     <main>
-      <section className="search-panel"><div className="search-input-wrap"><Search size={21}/><input value={search} onChange={e => doSearch(e.target.value)} placeholder="Busque pelo início das palavras do título (ex.: geel ex, byd ki)..." /></div><button className="search-button" onClick={() => setPage(1)}>Buscar</button></section>
+      <section className="search-panel"><div className="search-input-wrap"><Search size={21}/><input value={search} onChange={e => doSearch(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') applySearch(search) }} placeholder="Busque pelo início das palavras do título (ex.: geel ex, byd ki)..." /></div><button className="search-button" onClick={() => applySearch(search)}>Buscar</button></section>
       <div className="content-layout">
         <CampaignSlot campaigns={localCampaigns} position="left"/>
         <section className="results">
-          <div className="section-heading"><div><div style={{display:'flex',alignItems:'center',gap:10,flexWrap:'wrap',marginBottom:8}}><label htmlFor="city-filter" style={{fontSize:13,fontWeight:700}}>Filtre também por cidade</label><div style={{position:'relative',minWidth:210,maxWidth:300}}><input id="city-filter" value={filterCityInput} placeholder="Todas as cidades" autoComplete="off" onFocus={() => setFilterCitiesOpen(true)} onChange={e => { setFilterCityInput(e.target.value); setFilterCitiesOpen(true); if (!e.target.value) {setFilterCity('');setPage(1)} }} style={{width:'100%',padding:'9px 12px',borderRadius:8,border:'1px solid #bbb'}}/>{filterCityInput && <button type="button" onClick={() => {setFilterCityInput('');setFilterCity('');setPage(1);setFilterCitiesOpen(false)}} aria-label="Limpar cidade" style={{position:'absolute',right:3,top:5,background:'transparent',border:0,cursor:'pointer'}}><X size={16}/></button>}{filterCitiesOpen && filterCityInput.trim() && <div style={{position:'absolute',top:'100%',left:0,right:0,zIndex:20,maxHeight:210,overflowY:'auto',background:'white',border:'1px solid #ccc',borderRadius:6,boxShadow:'0 4px 12px #0002'}}>{filterCities.filter(c => normalizePlace(`${c.city} ${c.state}`).includes(normalizePlace(filterCityInput))).slice(0,25).map(c => <button type="button" key={`${c.state}-${c.city}`} style={{display:'block',width:'100%',textAlign:'left',padding:9,background:'white',border:0,cursor:'pointer'}} onClick={() => {setFilterCity(`${c.state}|${c.city}`);setFilterCityInput(`${c.city} - ${c.state}`);setFilterCitiesOpen(false);setPage(1)}}>{c.city} - {c.state}</button>)}</div>}</div></div><h2>Carros elétricos à venda</h2></div><span className="result-count">{resultTotal} {resultTotal === 1 ? 'anúncio' : 'anúncios'}</span></div>
-          {loadingResults ? <div className="empty"><p>Buscando anúncios...</p></div> : shown.length ? <div className="ad-grid">{shown.map(item => <AdCard key={item.id} item={item} onOpen={item => { setSelected(item); setSelectedPhotoIndex(0) }}/>)}</div> : <div className="empty"><CarFront size={36}/><h3>Nenhum anúncio encontrado</h3><p>Tente buscar por outra marca ou modelo.</p></div>}
+          <div className="section-heading"><div><div style={{display:'flex',alignItems:'center',gap:10,flexWrap:'wrap',marginBottom:8}}><label htmlFor="city-filter" style={{fontSize:13,fontWeight:700}}>Filtre também por cidade</label><div style={{position:'relative',minWidth:210,maxWidth:300}}><input id="city-filter" value={filterCityInput} placeholder="Todas as cidades" autoComplete="off" onFocus={() => setFilterCitiesOpen(true)} onChange={e => { setFilterCityInput(e.target.value); setFilterCitiesOpen(true); if (!e.target.value) {setFilterCity('');setPage(1)} }} style={{width:'100%',padding:'9px 12px',borderRadius:8,border:'1px solid #bbb'}}/>{filterCityInput && <button type="button" onClick={() => {setFilterCityInput('');setFilterCity('');setPage(1);setFilterCitiesOpen(false)}} aria-label="Limpar cidade" style={{position:'absolute',right:3,top:5,background:'transparent',border:0,cursor:'pointer'}}><X size={16}/></button>}{filterCitiesOpen && filterCityInput.trim() && <div style={{position:'absolute',top:'100%',left:0,right:0,zIndex:20,maxHeight:210,overflowY:'auto',background:'white',border:'1px solid #ccc',borderRadius:6,boxShadow:'0 4px 12px #0002'}}>{filterCities.filter(c => normalizePlace(`${c.city} ${c.state}`).includes(normalizePlace(filterCityInput))).slice(0,25).map(c => <button type="button" key={`${c.state}-${c.city}`} style={{display:'block',width:'100%',textAlign:'left',padding:9,background:'white',border:0,cursor:'pointer'}} onClick={() => {setFilterCity(`${c.state}|${c.city}`);setFilterCityInput(`${c.city} - ${c.state}`);setFilterCitiesOpen(false);setPage(1)}}>{c.city} - {c.state}</button>)}</div>}</div></div><h2>Carros elétricos à venda</h2></div>{resultTotal !== null && <span className="result-count">{resultTotal} {resultTotal === 1 ? 'anúncio' : 'anúncios'}</span>}</div>
+          {loadingResults && (shownView !== resultView || !shown.length) ? <div className="empty"><p>Buscando anúncios...</p></div> : shown.length ? <div className="ad-grid">{shown.map((item, index) => <AdCard key={item.id} item={item} eager={index < 3} onOpen={item => { setSelected(item); setSelectedPhotoIndex(0) }}/>)}</div> : <div className="empty"><CarFront size={36}/><h3>Nenhum anúncio encontrado</h3><p>Tente buscar por outra marca ou modelo.</p></div>}
           {pages > 1 && <div className="pagination"><button disabled={page === 1} onClick={() => setPage(p => p - 1)}><ChevronLeft size={18}/> Anterior</button><span>Página {page} de {pages}</span><button disabled={page === pages} onClick={() => setPage(p => p + 1)}>Próxima <ChevronRight size={18}/></button></div>}
         </section>
         <CampaignSlot campaigns={localCampaigns} position="right"/>
@@ -1488,7 +1561,9 @@ function App() {
     </section></div>}
 
     {modal && <div className="overlay" onClick={() => setModal('')}><section className="form-modal" onClick={e => e.stopPropagation()}><button className="close" onClick={() => setModal('')}><X/></button>
-      {modal === 'campaigns' && isAdmin && <><span className="eyebrow dark">ADMINISTRAÇÃO</span><h2>Gerenciar publicidade local</h2><p className="form-help">Cadastre imagens ou GIFs hospedados em um endereço HTTPS público. A cidade da publicidade é escolhida pelo visitante; se ele não escolher, usamos a localização aproximada pelo IP. A imagem deve estar publicada, por exemplo, na pasta public/banners do GitHub Pages.</p>
+      {modal === 'campaigns' && isAdmin && campaignAdminStatus !== 'ready' &&
+        <p>{campaignAdminStatus === 'error' ? 'Não foi possível carregar as campanhas.' : 'Carregando campanhas…'}</p>}
+      {modal === 'campaigns' && isAdmin && campaignAdminStatus === 'ready' && <><span className="eyebrow dark">ADMINISTRAÇÃO</span><h2>Gerenciar publicidade local</h2><p className="form-help">Cadastre imagens ou GIFs hospedados em um endereço HTTPS público. A cidade da publicidade é escolhida pelo visitante; se ele não escolher, usamos a localização aproximada pelo IP. A imagem deve estar publicada, por exemplo, na pasta public/banners do GitHub Pages.</p>
         <label>Anunciante</label><input value={campaignName} onChange={e => setCampaignName(e.target.value)} placeholder="Nome da empresa" maxLength={120}/>
         <CampaignLocationFields state={campaignState} setState={setCampaignState} city={campaignCity} setCity={setCampaignCity} />
         <label>Espaço publicitário</label><select value={campaignPosition} onChange={e => setCampaignPosition(e.target.value)}><option value="horizontal">Horizontal superior</option><option value="left">Lateral esquerda</option><option value="right">Lateral direita</option></select>
