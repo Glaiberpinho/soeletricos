@@ -32,6 +32,47 @@ function friendlyError(error, fallback = 'Não foi possível concluir a operaç�
 }
 
 const PAGE_SIZE = 18
+const FIRST_ROW_SIZE = 3
+const HOME_VIEW = JSON.stringify(['', '', 1])
+const HOME_PREVIEW_KEY = 'soeletricos-home-preview-v1'
+const BANNER_PREVIEW_KEY = 'soeletricos-banner-preview-v1'
+const STARTUP_CACHE_MS = 60 * 1000
+const MAX_BANNER_WAIT_MS = 2500
+const NO_CAMPAIGNS = []
+
+function readStartupPreview(key) {
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(key))
+    if (cached?.expiresAt > Date.now() && Array.isArray(cached.items)) return cached.items
+  } catch {}
+  return []
+}
+
+function saveStartupPreview(key, items) {
+  try {
+    sessionStorage.setItem(key, JSON.stringify({ items, expiresAt: Date.now() + STARTUP_CACHE_MS }))
+  } catch {}
+}
+
+function saveHomePreview(listings) {
+  saveStartupPreview(HOME_PREVIEW_KEY, listings.slice(0, FIRST_ROW_SIZE).map(item => ({
+    id: item.id, title: item.title, price: item.price, city: item.city, state: item.state,
+    vehicleType: item.vehicleType, manufactureYear: item.manufactureYear, modelYear: item.modelYear,
+    photoUrls: item.photoUrls?.slice(0, 1), previewOnly: true
+  })))
+}
+
+function saveBannerPreview(campaigns) {
+  saveStartupPreview(BANNER_PREVIEW_KEY, campaigns.filter(c => c.active === true).map(c => ({
+    id: c.id, name: c.name, position: c.position, city: c.city, state: c.state, active: true,
+    imageUrl: c.imageUrl, mobileImageUrl: c.mobileImageUrl, destinationUrl: c.destinationUrl,
+    startDate: c.startDate, endDate: c.endDate
+  })))
+}
+
+function invalidateStartupPreview(key) {
+  try { sessionStorage.removeItem(key) } catch {}
+}
 const VISITOR_CITY_KEY = 'soeletricos-visitor-city-v1'
 const VISITOR_CITY_DISMISSED_KEY = 'soeletricos-city-dismissed-v1'
 const IP_CITY_CACHE_KEY = 'soeletricos-ip-city-v1'
@@ -214,7 +255,11 @@ function matchesTitle(item, tokens) {
   return tokens.every(token => words.some(word => word.startsWith(token)))
 }
 
-function CampaignSlot({ campaigns, position }) {
+function horizontalBannerKey(campaign) {
+  return JSON.stringify([campaign.imageUrl, campaign.mobileImageUrl || ''])
+}
+
+function CampaignSlot({ campaigns, position, onHorizontalSettled }) {
   const options = campaigns.filter(c => c.position === position)
   const [index, setIndex] = useState(0)
   useEffect(() => { setIndex(0) }, [campaigns, position])
@@ -225,11 +270,28 @@ function CampaignSlot({ campaigns, position }) {
   }, [options.length, position])
   const campaign = options[index % Math.max(1, options.length)]
   const horizontal = position === 'horizontal'
+  const horizontalImage = useRef(null)
+  const bannerKey = horizontal && campaign ? horizontalBannerKey(campaign) : null
+
+  function finishHorizontalImage(event) {
+    if (!onHorizontalSettled) return
+    const image = event.currentTarget
+    const source = image.currentSrc
+    const notify = () => {
+      if (horizontalImage.current === image && image.currentSrc === source) onHorizontalSettled(bannerKey)
+    }
+    if (event.type === 'load' && typeof image.decode === 'function') {
+      image.decode().then(notify, notify)
+    } else {
+      notify()
+    }
+  }
+
   if (!campaign) return horizontal
     ? <section className="top-ad" aria-label="Espaço publicitário superior"><span className="ad-label">PUBLICIDADE</span><div><strong>SEU ANÚNCIO AQUI</strong><small>Espaço para banner publicitário horizontal</small></div></section>
     : <aside className="side-ad"><span>PUBLICIDADE</span><strong>SEU<br/>ANÚNCIO<br/>AQUI</strong><small>Banner vertical</small></aside>
   return horizontal
-    ? <section className="top-ad campaign-ad" aria-label="Publicidade local"><span className="ad-label">PUBLICIDADE</span><a href={campaign.destinationUrl} target="_blank" rel="noopener noreferrer sponsored" aria-label={`Abrir publicidade de ${campaign.name}`}><picture style={{ display: 'block', width: '100%', height: '100%' }}>{campaign.mobileImageUrl && <source media="(max-width: 760px) and (orientation: portrait)" srcSet={campaign.mobileImageUrl} />}<img src={campaign.imageUrl} alt={campaign.name} fetchPriority="high" decoding="async" style={{ display: 'block', width: '100%', height: '100%', objectFit: 'contain' }} /></picture></a></section>
+    ? <section className="top-ad campaign-ad" aria-label="Publicidade local"><span className="ad-label">PUBLICIDADE</span><a href={campaign.destinationUrl} target="_blank" rel="noopener noreferrer sponsored" aria-label={`Abrir publicidade de ${campaign.name}`}><picture key={bannerKey} style={{ display: 'block', width: '100%', height: '100%' }}>{campaign.mobileImageUrl && <source media="(max-width: 760px) and (orientation: portrait)" srcSet={campaign.mobileImageUrl} />}<img ref={horizontalImage} src={campaign.imageUrl} alt={campaign.name} loading="eager" fetchPriority="high" decoding="async" onLoad={finishHorizontalImage} onError={finishHorizontalImage} style={{ display: 'block', width: '100%', height: '100%', objectFit: 'contain' }} /></picture></a></section>
     : <aside className="side-ad campaign-ad" aria-label="Publicidade local"><span className="ad-label">PUBLICIDADE</span><a href={campaign.destinationUrl} target="_blank" rel="noopener noreferrer sponsored" aria-label={`Abrir publicidade de ${campaign.name}`}><img src={campaign.imageUrl} alt={campaign.name} loading="lazy" decoding="async"/></a></aside>
 }
 
@@ -450,8 +512,12 @@ function App() {
   const needsEmailVerification = Boolean(user && !isAdmin && !firebaseUser?.emailVerified)
   const [listings, setListings] = useState([])
   const [listingsLoading, setListingsLoading] = useState(false)
-  const [shown, setShown] = useState([])
-  const [shownView, setShownView] = useState(null)
+  const [startupListings] = useState(() => readStartupPreview(HOME_PREVIEW_KEY))
+  const [shown, setShown] = useState(startupListings)
+  const [shownView, setShownView] = useState(startupListings.length ? HOME_VIEW : null)
+  const [catalogStarted, setCatalogStarted] = useState(false)
+  const homePageLoaded = useRef(false)
+  const listingOpenRequest = useRef(0)
   const [resultTotal, setResultTotal] = useState(null)
   const [resultsRevision, setResultsRevision] = useState(0)
   const [loadingResults, setLoadingResults] = useState(firebaseReady)
@@ -486,6 +552,7 @@ function App() {
   const [visitorPlace, setVisitorPlace] = useState(initialVisitorPlace)
   const [promoVideos, setPromoVideos] = useState([])
   const [promoLoaded, setPromoLoaded] = useState(false)
+  const [promoCanStart, setPromoCanStart] = useState(false)
   const [visitorPlaceReady, setVisitorPlaceReady] = useState(Boolean(visitorPlace))
   const [promoClosed, setPromoClosed] = useState(false)
   const [promoName, setPromoName] = useState('')
@@ -495,7 +562,10 @@ function App() {
   const [promoStart, setPromoStart] = useState('')
   const [promoEnd, setPromoEnd] = useState('')
   const [editingPromoId, setEditingPromoId] = useState(null)
-  const [campaigns, setCampaigns] = useState([])
+  const [campaigns, setCampaigns] = useState(() => readStartupPreview(BANNER_PREVIEW_KEY))
+  const [bannersSettled, setBannersSettled] = useState(false)
+  const [horizontalSettledKey, setHorizontalSettledKey] = useState(null)
+  const [secondaryContentReady, setSecondaryContentReady] = useState(!firebaseReady)
   const [campaignAdminStatus, setCampaignAdminStatus] = useState('loading')
   const [campaignName, setCampaignName] = useState('')
   const [campaignCity, setCampaignCity] = useState('')
@@ -690,7 +760,9 @@ function App() {
     getDocs(isAdmin ? allCampaigns : publicCampaigns)
       .then(snapshot => {
         if (!current) return
-        setCampaigns(snapshot.docs.map(d => ({ id: d.id, ...d.data() })))
+        const savedCampaigns = snapshot.docs.map(d => ({ id: d.id, ...d.data() }))
+        setCampaigns(savedCampaigns)
+        if (!snapshot.metadata.fromCache) saveBannerPreview(savedCampaigns)
         if (isAdmin) setCampaignAdminStatus('ready')
       })
       .catch(error => {
@@ -698,18 +770,27 @@ function App() {
         console.warn('Publicidade indisponível:', error)
         if (isAdmin) setCampaignAdminStatus('error')
       })
+      .finally(() => { if (current) setBannersSettled(true) })
     return () => { current = false }
   }, [isAdmin])
 
   useEffect(() => {
+    if (!catalogStarted || !bannersSettled || !promoLoaded) return
+    // O MP4 começa depois da primeira fileira e da consulta dos banners.
+    const timeout = setTimeout(() => setPromoCanStart(true), 700)
+    return () => clearTimeout(timeout)
+  }, [catalogStarted, bannersSettled, promoLoaded])
+
+  useEffect(() => {
     if (!firebaseReady) { setPromoLoaded(true); return }
+    if (!secondaryContentReady) return
     let active = true
     getDocs(collection(db, 'videoCampaigns'))
       .then(snapshot => { if (active) setPromoVideos(snapshot.docs.map(d => ({ id: d.id, ...d.data() }))) })
       .catch(error => console.warn('Vídeos promocionais indisponíveis:', error))
       .finally(() => { if (active) setPromoLoaded(true) })
     return () => { active = false }
-  }, [])
+  }, [secondaryContentReady])
 
   useEffect(() => {
     if (!filterCitiesOpen || filterCities.length) return
@@ -893,11 +974,26 @@ function App() {
     })
   }, [campaigns, visitorPlace])
 
+  const initialHorizontal = localCampaigns.find(c => c.position === 'horizontal')
+  const horizontalIsReady = initialHorizontal
+    ? horizontalSettledKey === horizontalBannerKey(initialHorizontal)
+    : bannersSettled && (visitorPlaceReady || !campaigns.some(c => c.position === 'horizontal' && c.active === true))
+
+  useEffect(() => {
+    if (secondaryContentReady) return
+    const timer = setTimeout(() => setSecondaryContentReady(true), MAX_BANNER_WAIT_MS)
+    return () => clearTimeout(timer)
+  }, [secondaryContentReady])
+
+  useEffect(() => {
+    if (horizontalIsReady) setSecondaryContentReady(true)
+  }, [horizontalIsReady])
+
   const activePromoVideo = useMemo(() => {
     // Aguarda a confirmação da cidade (ou o fechamento pelo X) antes de escolher
     // o vídeo. Assim, a campanha nacional não inicia atrás da janela e não é
     // descartada antes de a campanha local correspondente ser selecionada.
-    if (!promoLoaded || !visitorPlaceReady || cityDialogOpen || promoClosed) return null
+    if (!promoCanStart || !visitorPlaceReady || cityDialogOpen || promoClosed) return null
     const now = Date.now()
     const available = promoVideos.filter(c => c.active === true
       && (!c.startDate || new Date(c.startDate + 'T00:00:00').getTime() <= now)
@@ -907,7 +1003,7 @@ function App() {
       && normalizePlace(c.state) === normalizePlace(visitorPlace.state)) : []
     const national = available.filter(c => c.state === 'BR' && normalizePlace(c.city) === 'todas')
     return (local.length ? local : national)[0] || null
-  }, [promoVideos, visitorPlace, visitorPlaceReady, cityDialogOpen, promoClosed, promoLoaded])
+  }, [promoVideos, visitorPlace, visitorPlaceReady, cityDialogOpen, promoClosed, promoCanStart])
 
   function dismissPromoVideo() {
     setPromoClosed(true)
@@ -1038,6 +1134,7 @@ function App() {
         setCampaigns(old => [...old, { ...newCampaign, id: ref.id }])
         setNotice('Publicidade cadastrada com sucesso!')
       }
+      invalidateStartupPreview(BANNER_PREVIEW_KEY)
       resetCampaignForm()
     } catch (error) { console.error(error); setNotice('Não foi possível salvar a publicidade. Confira os dados e tente novamente.') }
     finally { setBusy(false) }
@@ -1055,6 +1152,7 @@ function App() {
         await updateDoc(doc(db, 'campaigns', c.id), { active })
         setCampaigns(old => old.map(x => x.id === c.id ? { ...x, active } : x))
       }
+      invalidateStartupPreview(BANNER_PREVIEW_KEY)
     } catch (error) { console.error(error); setNotice('Não foi possível atualizar a publicidade.') }
   }
 
@@ -1095,7 +1193,7 @@ function App() {
 
   // A contagem é independente da consulta que preenche a página.
   useEffect(() => {
-    if (!firebaseReady) return
+    if (!firebaseReady || !secondaryContentReady) return
     const requestId = ++resultRequest.current
     const isCurrent = () => requestId === resultRequest.current
     const searchKey = JSON.stringify([filterCity, querySearch])
@@ -1106,6 +1204,7 @@ function App() {
     const { cursors } = pageCursors.current
 
     async function loadResults() {
+      let firstRowShown = false
       setLoadingResults(true)
       try {
         const tokens = titleTokens(querySearch)
@@ -1119,16 +1218,44 @@ function App() {
         const ordered = query(base, orderBy('createdAt', 'desc'))
 
         if (tokens.length <= 2) {
-          const readPage = cursor => getDocs(query(ordered, ...(cursor ? [startAfter(cursor)] : []), limit(PAGE_SIZE)))
+          const readPage = (cursor, size = PAGE_SIZE) =>
+            getDocs(query(ordered, ...(cursor ? [startAfter(cursor)] : []), limit(size)))
+          const mapListings = snapshot => snapshot.docs.map(d => ({ id: d.id, ...d.data() }))
+          const home = resultView === HOME_VIEW
           const pageRequest = (async () => {
+            if (home && !homePageLoaded.current) {
+              const first = await readPage(null, FIRST_ROW_SIZE)
+              if (!isCurrent()) return []
+              const firstRow = mapListings(first)
+              firstRowShown = true
+              setShown(firstRow)
+              setShownView(resultView)
+              setLoadingResults(false)
+              setCatalogStarted(true)
+              if (!first.metadata.fromCache) saveHomePreview(firstRow)
+
+              const lastFirst = first.docs.at(-1)
+              if (firstRow.length < FIRST_ROW_SIZE) {
+                cursors[0] = lastFirst
+                return firstRow
+              }
+              const rest = await readPage(lastFirst, PAGE_SIZE - FIRST_ROW_SIZE)
+              if (!isCurrent()) return []
+              cursors[0] = rest.docs.at(-1) || lastFirst
+              return [...firstRow, ...mapListings(rest)]
+            }
+
             for (let i = cursors.length + 1; i < page; i++) {
               const skipped = await readPage(cursors[i - 2])
               if (!isCurrent() || !skipped.docs.length) return []
-              cursors[i - 1] = skipped.docs[skipped.docs.length - 1]
+              cursors[i - 1] = skipped.docs.at(-1)
             }
             const snap = await readPage(cursors[page - 2])
-            if (isCurrent() && snap.docs.length) cursors[page - 1] = snap.docs[snap.docs.length - 1]
-            return snap.docs.map(d => ({ id: d.id, ...d.data() }))
+            if (!isCurrent()) return []
+            if (snap.docs.length) cursors[page - 1] = snap.docs.at(-1)
+            const found = mapListings(snap)
+            if (home && !snap.metadata.fromCache) saveHomePreview(found)
+            return found
           })()
 
           getCountFromServer(base)
@@ -1137,6 +1264,7 @@ function App() {
 
           const found = await pageRequest
           if (isCurrent()) {
+            if (home) homePageLoaded.current = true
             setShown(found)
             setShownView(resultView)
           }
@@ -1167,16 +1295,43 @@ function App() {
       } catch (error) {
         if (!isCurrent()) return
         console.error(error)
-        setShown([])
-        setNotice('Não foi possível pesquisar anúncios. Tente novamente em instantes.')
+        if (!firstRowShown) setShown([])
+        setNotice('Não foi possível concluir a busca de anúncios. Tente novamente em instantes.')
       } finally {
-        if (isCurrent()) setLoadingResults(false)
+        if (isCurrent()) {
+          setLoadingResults(false)
+          setCatalogStarted(true)
+        }
       }
     }
 
     loadResults()
     return () => { resultRequest.current++ }
-  }, [querySearch, filterCity, page, resultsRevision, resultView])
+  }, [querySearch, filterCity, page, resultsRevision, resultView, secondaryContentReady])
+
+  async function openListing(item) {
+    const requestId = ++listingOpenRequest.current
+    if (!item.previewOnly) {
+      setSelected(item)
+      setSelectedPhotoIndex(0)
+      return
+    }
+    try {
+      const snapshot = await getDoc(doc(db, 'listings', item.id))
+      if (requestId !== listingOpenRequest.current) return
+      if (snapshot.exists()) {
+        setSelected({ id: snapshot.id, ...snapshot.data() })
+        setSelectedPhotoIndex(0)
+      } else {
+        invalidateStartupPreview(HOME_PREVIEW_KEY)
+        setShown(current => current.filter(listing => listing.id !== item.id || !listing.previewOnly))
+        setNotice('Este anúncio não está mais disponível.')
+      }
+    } catch (error) {
+      console.warn('Falha ao abrir detalhes do anúncio:', error)
+      if (requestId === listingOpenRequest.current) setNotice('Não foi possível carregar os detalhes deste anúncio.')
+    }
+  }
 
   const pages = Math.max(1, Math.ceil((resultTotal ?? 0) / PAGE_SIZE))
   useEffect(() => () => clearTimeout(searchTimer.current), [])
@@ -1319,6 +1474,7 @@ function App() {
       await setDoc(doc(db, 'listings', listingRef.id, 'private', 'contact'), {
         ownerEmail: user.email.trim().toLowerCase()
       })
+      invalidateStartupPreview(HOME_PREVIEW_KEY)
       // Atualização imediata da vitrine, sem depender de F5 no celular.
       // A consulta seguinte confirma a ordenação, os filtros e a contagem no servidor.
       const publishedItem = {
@@ -1401,6 +1557,7 @@ function App() {
       // Atualiza o card local imediatamente e consulta novamente a vitrine.
       // A nova consulta também aplica eventuais mudanças nos filtros da busca.
       setListings(current => current.map(item => item.id === editingListing.id ? { ...item, ...updatedFields } : item))
+      invalidateStartupPreview(HOME_PREVIEW_KEY)
       setShown(current => current.map(item => item.id === editingListing.id ? { ...item, ...updatedFields } : item))
       setResultsRevision(current => current + 1)
       setEditingListing(null)
@@ -1466,6 +1623,7 @@ function App() {
     try {
       await deleteDoc(doc(db, 'listings', item.id, 'private', 'contact')).catch(() => {})
       await deleteDoc(doc(db, 'listings', item.id))
+      invalidateStartupPreview(HOME_PREVIEW_KEY)
       // Só retira da interface depois que o Firestore confirmar a exclusão.
       setListings(current => current.filter(listing => listing.id !== item.id))
       setShown(current => current.filter(listing => listing.id !== item.id))
@@ -1533,19 +1691,19 @@ function App() {
     </div>}
     {activePromoVideo && <PromotionalVideo key={activePromoVideo.id} campaign={activePromoVideo} onClose={dismissPromoVideo}/>}
     <div className="sticky-horizontal-ad">
-      <CampaignSlot campaigns={localCampaigns} position="horizontal"/>
+      <CampaignSlot campaigns={localCampaigns} position="horizontal" onHorizontalSettled={setHorizontalSettledKey}/>
     </div>
 
     <main>
       <section className="search-panel"><div className="search-input-wrap"><Search size={21}/><input value={search} onChange={e => doSearch(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') applySearch(search) }} placeholder="Busque pelo início das palavras do título (ex.: geel ex, byd ki)..." /></div><button className="search-button" onClick={() => applySearch(search)}>Buscar</button></section>
       <div className="content-layout">
-        <CampaignSlot campaigns={localCampaigns} position="left"/>
+        <CampaignSlot campaigns={secondaryContentReady ? localCampaigns : NO_CAMPAIGNS} position="left"/>
         <section className="results">
           <div className="section-heading"><div><div style={{display:'flex',alignItems:'center',gap:10,flexWrap:'wrap',marginBottom:8}}><label htmlFor="city-filter" style={{fontSize:13,fontWeight:700}}>Filtre também por cidade</label><div style={{position:'relative',minWidth:210,maxWidth:300}}><input id="city-filter" value={filterCityInput} placeholder="Todas as cidades" autoComplete="off" onFocus={() => setFilterCitiesOpen(true)} onChange={e => { setFilterCityInput(e.target.value); setFilterCitiesOpen(true); if (!e.target.value) {setFilterCity('');setPage(1)} }} style={{width:'100%',padding:'9px 12px',borderRadius:8,border:'1px solid #bbb'}}/>{filterCityInput && <button type="button" onClick={() => {setFilterCityInput('');setFilterCity('');setPage(1);setFilterCitiesOpen(false)}} aria-label="Limpar cidade" style={{position:'absolute',right:3,top:5,background:'transparent',border:0,cursor:'pointer'}}><X size={16}/></button>}{filterCitiesOpen && filterCityInput.trim() && <div style={{position:'absolute',top:'100%',left:0,right:0,zIndex:20,maxHeight:210,overflowY:'auto',background:'white',border:'1px solid #ccc',borderRadius:6,boxShadow:'0 4px 12px #0002'}}>{filterCities.filter(c => normalizePlace(`${c.city} ${c.state}`).includes(normalizePlace(filterCityInput))).slice(0,25).map(c => <button type="button" key={`${c.state}-${c.city}`} style={{display:'block',width:'100%',textAlign:'left',padding:9,background:'white',border:0,cursor:'pointer'}} onClick={() => {setFilterCity(`${c.state}|${c.city}`);setFilterCityInput(`${c.city} - ${c.state}`);setFilterCitiesOpen(false);setPage(1)}}>{c.city} - {c.state}</button>)}</div>}</div></div><h2>Carros elétricos à venda</h2></div>{resultTotal !== null && <span className="result-count">{resultTotal} {resultTotal === 1 ? 'anúncio' : 'anúncios'}</span>}</div>
-          {loadingResults && (shownView !== resultView || !shown.length) ? <div className="empty"><p>Buscando anúncios...</p></div> : shown.length ? <div className="ad-grid">{shown.map((item, index) => <AdCard key={item.id} item={item} eager={index < 3} onOpen={item => { setSelected(item); setSelectedPhotoIndex(0) }}/>)}</div> : <div className="empty"><CarFront size={36}/><h3>Nenhum anúncio encontrado</h3><p>Tente buscar por outra marca ou modelo.</p></div>}
+          {!secondaryContentReady || (loadingResults && (shownView !== resultView || !shown.length)) ? <div className="empty"><p>Buscando anúncios...</p></div> : shown.length ? <div className="ad-grid">{shown.map((item, index) => <AdCard key={item.id} item={item} eager={index < FIRST_ROW_SIZE} onOpen={openListing}/>)}</div> : <div className="empty"><CarFront size={36}/><h3>Nenhum anúncio encontrado</h3><p>Tente buscar por outra marca ou modelo.</p></div>}
           {pages > 1 && <div className="pagination"><button disabled={page === 1} onClick={() => setPage(p => p - 1)}><ChevronLeft size={18}/> Anterior</button><span>Página {page} de {pages}</span><button disabled={page === pages} onClick={() => setPage(p => p + 1)}>Próxima <ChevronRight size={18}/></button></div>}
         </section>
-        <CampaignSlot campaigns={localCampaigns} position="right"/>
+        <CampaignSlot campaigns={secondaryContentReady ? localCampaigns : NO_CAMPAIGNS} position="right"/>
       </div>
     </main>
 
