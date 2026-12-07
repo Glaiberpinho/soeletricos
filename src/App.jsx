@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, useRef } from 'react'
 import {
-  Search, CarFront, Plus, UserRound, LogOut, ChevronLeft, ChevronRight,
+  Search, CarFront, Plus, LogOut, ChevronLeft, ChevronRight,
   X, Mail, Upload, Zap, MapPin, Trash2, ArrowLeft, Pencil, ImagePlus
 } from 'lucide-react'
 import { auth, db, firebaseReady } from './firebase'
@@ -1434,6 +1434,29 @@ function App() {
     catch (error) { console.error(error); setNotice(friendlyError(error, 'Não foi possível sair da conta. Tente novamente.')) }
   }
 
+  function openPublish() {
+    if (!user) {
+      setModal('auth')
+      return
+    }
+    if (needsEmailVerification) {
+      setModal('verifyEmail')
+      return
+    }
+    setEditingListing(null)
+    setTitle('')
+    setDescription('')
+    setPrice('')
+    setVehicleType('electric')
+    setManufactureYear('')
+    setModelYear('')
+    setPhotos([])
+    setPhotoPreviews([])
+    setUf('')
+    setCity('')
+    setModal('publish')
+  }
+
   async function publish() {
     if (!user || !firebaseUser || firebaseUser.isAnonymous) return setNotice('Entre ou crie uma conta com e-mail e senha para publicar anúncios.')
     if (needsEmailVerification) { setModal('verifyEmail'); return setNotice('Confirme seu e-mail antes de publicar anúncios.') }
@@ -1657,7 +1680,7 @@ function App() {
         {isAdmin && <button className="nav-link" onClick={() => { setSelected(null); resetCampaignForm(); setModal('campaigns') }}>Publicidade</button>}
         {isAdmin && <button className="nav-link" onClick={() => { setSelected(null); resetPromoForm(); setModal('promoVideos') }}>Vídeo promocional</button>}
         {user && <button className="nav-link" onClick={() => { setSelected(null); setModal('myListings'); loadListings() }}>Meus Anúncios</button>}
-        {user ? <button className="nav-link" onClick={() => { if (needsEmailVerification) { setModal('verifyEmail'); return } setEditingListing(null); setTitle(''); setDescription(''); setPrice(''); setVehicleType('electric'); setManufactureYear(''); setModelYear(''); setPhotos([]); setPhotoPreviews([]); setUf(''); setCity(''); setModal('publish') }}><Plus size={16}/> Anunciar</button> : <button className="nav-link" onClick={() => setModal('auth')}><UserRound size={16}/> Entrar</button>}
+        <button className="nav-link" onClick={openPublish}><Plus size={16}/> Anunciar</button>
         {needsEmailVerification && <button className="nav-link" onClick={() => setModal('verifyEmail')}>Confirmar e-mail</button>}
         {user && <button className="nav-link" onClick={() => setModal('password')}>Alterar senha</button>}
         {isAdmin && <button className="nav-link" onClick={() => { setModal('stats'); loadStats() }}>Estatísticas</button>}
