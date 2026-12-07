@@ -1676,18 +1676,18 @@ function App() {
       </a>
       <div className="header-visitor-city"><MapPin size={15}/><span>{visitorPlace ? `${visitorPlace.city} - ${visitorPlace.state}` : 'Sua cidade'}</span><button type="button" onClick={openCityDialog}>Alterar</button></div>
       <nav>
-        {isAdmin && <button className="nav-link" onClick={() => { setSelected(null); setModal('adminListings'); loadListings() }}>Administrar anúncios</button>}
-        {isAdmin && <button className="nav-link" onClick={() => { setSelected(null); resetCampaignForm(); setModal('campaigns') }}>Publicidade</button>}
-        {isAdmin && <button className="nav-link" onClick={() => { setSelected(null); resetPromoForm(); setModal('promoVideos') }}>Vídeo promocional</button>}
-        {user && <button className="nav-link" onClick={() => { setSelected(null); setModal('myListings'); loadListings() }}>Meus Anúncios</button>}
-        <button className="nav-link" onClick={openPublish}><Plus size={16}/> {user ? 'Anunciar' : 'Anunciar/Entrar'}</button>
-        {needsEmailVerification && <button className="nav-link" onClick={() => setModal('verifyEmail')}>Confirmar e-mail</button>}
-        {user && <button className="nav-link" onClick={() => setModal('password')}>Alterar senha</button>}
-        {isAdmin && <button className="nav-link" onClick={() => { setModal('stats'); loadStats() }}>Estatísticas</button>}
         {user && <div className="nav-account">
           {user.email && <span className="nav-account-email" title={user.email}>{user.email}</span>}
           <button className="nav-link muted" onClick={logout}><LogOut size={16}/> Sair</button>
         </div>}
+        <button className="nav-link" onClick={openPublish}><Plus size={16}/> {user ? 'Anunciar' : 'Anunciar/Entrar'}</button>
+        {isAdmin && <button className="nav-link" onClick={() => { setSelected(null); setModal('adminListings'); loadListings() }}>Administrar anúncios</button>}
+        {isAdmin && <button className="nav-link" onClick={() => { setSelected(null); resetCampaignForm(); setModal('campaigns') }}>Publicidade</button>}
+        {isAdmin && <button className="nav-link" onClick={() => { setSelected(null); resetPromoForm(); setModal('promoVideos') }}>Vídeo promocional</button>}
+        {user && <button className="nav-link" onClick={() => { setSelected(null); setModal('myListings'); loadListings() }}>Meus Anúncios</button>}
+        {needsEmailVerification && <button className="nav-link" onClick={() => setModal('verifyEmail')}>Confirmar e-mail</button>}
+        {user && <button className="nav-link" onClick={() => setModal('password')}>Alterar senha</button>}
+        {isAdmin && <button className="nav-link" onClick={() => { setModal('stats'); loadStats() }}>Estatísticas</button>}
       </nav>
     </header>
     </div>
