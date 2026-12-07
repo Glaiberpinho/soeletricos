@@ -1675,8 +1675,8 @@ function App() {
         <span>SÓ<span className="brand-green">ELÉTRICOS</span><small>CLASSIFICADOS DE VEÍCULOS ELÉTRICOS</small></span>
       </a>
       <div className="header-visitor-city"><MapPin size={15}/><span>{visitorPlace ? `${visitorPlace.city} - ${visitorPlace.state}` : 'Sua cidade'}</span><button type="button" onClick={openCityDialog}>Alterar</button></div>
-      <nav style={{ minWidth: 0, overflow: 'visible' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 'inherit', minWidth: 0, flex: '1 1 auto', overflowX: 'auto' }}>
+      <div style={{ display: 'flex', alignItems: 'center', alignSelf: 'stretch', flex: '1 1 auto', minWidth: 0, gap: 12 }}>
+        <nav style={{ minWidth: 0, marginLeft: 'auto', overflowX: 'auto' }}>
           <button className="nav-link" onClick={openPublish}><Plus size={16}/> {user ? 'Anunciar' : 'Anunciar/Entrar'}</button>
           {isAdmin && <button className="nav-link" onClick={() => { setSelected(null); setModal('adminListings'); loadListings() }}>Administrar anúncios</button>}
           {isAdmin && <button className="nav-link" onClick={() => { setSelected(null); resetCampaignForm(); setModal('campaigns') }}>Publicidade</button>}
@@ -1685,12 +1685,12 @@ function App() {
           {needsEmailVerification && <button className="nav-link" onClick={() => setModal('verifyEmail')}>Confirmar e-mail</button>}
           {user && <button className="nav-link" onClick={() => setModal('password')}>Alterar senha</button>}
           {isAdmin && <button className="nav-link" onClick={() => { setModal('stats'); loadStats() }}>Estatísticas</button>}
-        </div>
-        {user && <div className="nav-account" style={{ maxWidth: 'min(220px, 40%)' }}>
-          {user.email && <span className="nav-account-email" style={{ maxWidth: '100%' }} title={user.email}>{user.email}</span>}
-          <button className="nav-link muted" onClick={logout}><LogOut size={16}/> Sair</button>
+        </nav>
+        {user && <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', flexShrink: 0, gap: 3, minWidth: 56, maxWidth: 'min(220px, 40%)' }}>
+          {user.email && <span style={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#c2d6cb', fontSize: 11, lineHeight: 1.2 }} title={user.email}>{user.email}</span>}
+          <button className="nav-link muted" style={{ whiteSpace: 'nowrap' }} onClick={logout}><LogOut size={16}/> Sair</button>
         </div>}
-      </nav>
+      </div>
     </header>
     </div>
     {cityDialogOpen && <div className="city-confirm-overlay" onMouseDown={e => { if (e.target === e.currentTarget) closeCityDialog() }}>
