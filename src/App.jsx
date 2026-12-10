@@ -54,6 +54,16 @@ function saveStartupPreview(key, items) {
   } catch {}
 }
 
+// Uma prioridade aleatória por anúncio, mantida enquanto a página estiver aberta.
+function orderHomeListings(listings, randomRanks) {
+  for (const listing of listings) {
+    if (!randomRanks.has(listing.id)) {
+      randomRanks.set(listing.id, Math.random())
+    }
+  }
+  return [...listings].sort((a, b) => randomRanks.get(a.id) - randomRanks.get(b.id))
+}
+
 function saveHomePreview(listings) {
   saveStartupPreview(HOME_PREVIEW_KEY, listings.slice(0, FIRST_ROW_SIZE).map(item => ({
     id: item.id, title: item.title, price: item.price, city: item.city, state: item.state,
@@ -512,7 +522,8 @@ function App() {
   const needsEmailVerification = Boolean(user && !isAdmin && !firebaseUser?.emailVerified)
   const [listings, setListings] = useState([])
   const [listingsLoading, setListingsLoading] = useState(false)
-  const [startupListings] = useState(() => readStartupPreview(HOME_PREVIEW_KEY))
+  const homeRandomRanks = useRef(new Map())
+  const [startupListings] = useState(() => orderHomeListings(readStartupPreview(HOME_PREVIEW_KEY), homeRandomRanks.current))
   const [shown, setShown] = useState(startupListings)
   const [shownView, setShownView] = useState(startupListings.length ? HOME_VIEW : null)
   const [catalogStarted, setCatalogStarted] = useState(false)
@@ -1226,7 +1237,7 @@ function App() {
             if (home && !homePageLoaded.current) {
               const first = await readPage(null, FIRST_ROW_SIZE)
               if (!isCurrent()) return []
-              const firstRow = mapListings(first)
+              const firstRow = orderHomeListings(mapListings(first), homeRandomRanks.current)
               firstRowShown = true
               setShown(firstRow)
               setShownView(resultView)
@@ -1242,7 +1253,9 @@ function App() {
               const rest = await readPage(lastFirst, PAGE_SIZE - FIRST_ROW_SIZE)
               if (!isCurrent()) return []
               cursors[0] = rest.docs.at(-1) || lastFirst
-              return [...firstRow, ...mapListings(rest)]
+              const homeItems = orderHomeListings([...firstRow, ...mapListings(rest)], homeRandomRanks.current)
+              if (!first.metadata.fromCache && !rest.metadata.fromCache) saveHomePreview(homeItems)
+              return homeItems
             }
 
             for (let i = cursors.length + 1; i < page; i++) {
@@ -1254,8 +1267,10 @@ function App() {
             if (!isCurrent()) return []
             if (snap.docs.length) cursors[page - 1] = snap.docs.at(-1)
             const found = mapListings(snap)
-            if (home && !snap.metadata.fromCache) saveHomePreview(found)
-            return found
+            if (!home) return found
+            const homeItems = orderHomeListings(found, homeRandomRanks.current)
+            if (!snap.metadata.fromCache) saveHomePreview(homeItems)
+            return homeItems
           })()
 
           getCountFromServer(base)
